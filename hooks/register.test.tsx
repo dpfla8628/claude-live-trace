@@ -21,7 +21,7 @@ import {
   storyText,
   upsertLog,
 } from './describe'
-import { slimeFrame, toCells } from './slime'
+import { SLIME_SPEC } from './slime'
 
 const PANE = {
   plugin: 'live-trace',
@@ -798,7 +798,7 @@ test('영어로 쓴 도구 앞 문장은 패널이 뒤에서 한국어로 옮겨
   await ui.unmount()
 })
 
-test('맨 위 「누구 차례」: 작업 중 → 질문 창이 열리면 답을 기다려요 → 질문으로 끝나면 답을 기다려요 → 끝나면 다음 요청', async ($, on) => {
+test('맨 위 상태 칩 「누구 차례」: 작업 중 → 질문 창이 열리면 답을 기다려요 → 질문으로 끝나면 답을 기다려요 → 끝나면 다음 요청', async ($, on) => {
   engine(on)
   on('turn.step', async function* () {
     return yield* say('[1/2] 어느 쪽으로 할지 여쭙니다', 'u1', 'AskUserQuestion')()
@@ -813,31 +813,31 @@ test('맨 위 「누구 차례」: 작업 중 → 질문 창이 열리면 답을
   )
   const banner = async () => {
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    const text = (await ui.find({ type: 'Text', text: /^[◦▶✋?✓⊘✗] / }))?.text
+    const text = (await ui.find({ type: 'Box', key: 'state' }))?.text
     await ui.unmount()
     return text
   }
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  expect(await banner()).toBe('◦ 요청을 기다려요')
+  expect(await banner()).toBe(' 💤 요청을 기다려요 ')
   await $.turn.start({ text: '캐릭터 만들어줘', turnId: 't1' })
   await $.tool.call({ tool: 'Grep', pattern: 'x', tool_use_id: 'u0' } as never)
-  expect(await banner()).toBe('▶ 작업 중')
+  expect(await banner()).toBe(' 💭 생각 중 ')
   await drain($.turn.step({ turnId: 't1', index: 0, model: 'opus', messageCount: 1 }))
   const asking = $.tool.call({ tool: 'AskUserQuestion', questions: [], tool_use_id: 'u1' } as never)
   for (let i = 0; i < 10_000 && answer === undefined; i++) await Promise.resolve()
-  expect(await banner()).toBe('✋ 답을 기다려요 — 질문 창에서 골라 주세요')
+  expect(await banner()).toBe(' ✋ 답을 기다려요 — 질문 창에서 골라 주세요 ')
   answer?.()
   await asking
   await $.turn.complete({ answer: '두 안 중 어느 쪽으로 할까요?', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer' } as never)
-  expect(await banner()).toBe('? 질문했어요 — 답을 기다려요')
+  expect(await banner()).toBe(' ✋ 질문했어요 — 답을 기다려요 ')
   await $.turn.start({ text: '첫째 안으로', turnId: 't2' })
   await $.tool.call({ tool: 'Grep', pattern: 'y', tool_use_id: 'u2' } as never)
   await $.turn.complete({ answer: '첫째 안으로 만들었습니다.', durationMs: 1000, isAborted: false, turnId: 't2', reason: 'answer' } as never)
-  expect(await banner()).toBe('✓ 끝남 — 다음 요청을 기다려요')
+  expect(await banner()).toBe(' ✅ 끝남 — 다음 요청을 기다려요 ')
   await $.turn.start({ text: '멈춰', turnId: 't3' })
   await $.turn.complete({ answer: '', durationMs: 10, isAborted: true, turnId: 't3', reason: 'aborted' } as never)
-  expect(await banner()).toBe('⊘ 중단됨 — 다음 요청을 기다려요')
+  expect(await banner()).toBe(' ⛔ 중단됨 — 다음 요청을 기다려요 ')
 })
 
 test('끝난 답이 질문인지: 물음표 · 「할까요」 · 「주세요」로 끝나면 질문', async () => {
@@ -848,10 +848,15 @@ test('끝난 답이 질문인지: 물음표 · 「할까요」 · 「주세요�
   expect(asksUser('')).toBe(false)
 })
 
-test('젤리 슬라임: 맨 위 16×8 격자 + 오른쪽 상태 글, 도우미 꼬마와 이름표, 데스크톱은 SVG, 좁으면 없음', async ($, on) => {
+test('상태 칩: 움직이는 그림 대신 그림 글자 + 상태 색 배경 한 줄, 도우미도 칩 한 줄, 맨 처음은 닫기 단추', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {}, text: '' }))
   on('agent.spawn', () => ({ model: 'haiku', agentId: 'a1' }))
+  const closed: string[] = []
+  on('ui.close', (_, e) => {
+    closed.push(e.id)
+    return { value: undefined }
+  })
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.turn.start({ text: '버튼 고쳐줘', turnId: 't1' })
@@ -859,36 +864,31 @@ test('젤리 슬라임: 맨 위 16×8 격자 + 오른쪽 상태 글, 도우미 �
   await $.agent.spawn({ tool_use_id: 'u1', subagentType: 'Explore', description: '버튼 찾기', prompt: 'x' } as never)
   await $.tool.call({ tool: 'Grep', pattern: 'radius', agentId: 'a1', tool_use_id: 'u2' } as never)
 
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const big = await ui.find({ type: 'Raster', key: 'slime' })
-  expect([big?.props.columns, big?.props.rows]).toEqual([16, 8])
-  const mini = await ui.find({ type: 'Raster', key: 'mini-0' })
-  expect([mini?.props.columns, mini?.props.rows]).toEqual([8, 4])
-  // 도우미는 슬라임 아래 따로 한 줄 — 꼬마마다 10칸 칸에 가운데 맞춰 「종류」 / 「상태」 두 줄(글자가 꼬마보다 길게 안 늘어나게)
-  const helper = await ui.find({ type: 'Box', key: 'helper-0' })
-  expect([helper?.props.width, helper?.props.alignItems]).toEqual([10, 'center'])
-  expect((await ui.find({ type: 'Text', text: /^탐색$/ }))?.text).toBe('탐색')
-  expect((await ui.find({ type: 'Text', text: /^찾는 중$/ }))?.text).toBe('찾는 중')
-  expect(await ui.find({ type: 'Text', text: /탐색 · / })).toBe(undefined)
-  // 슬라임 오른쪽 칸 = 「▶ 작업 중」 을 가진 가장 작은 묶음. 거기엔 이름표가 없다
-  const right = (await ui.findAll({ type: 'Box', text: /^▶ 작업 중/ })).sort((a, b) => a.text.length - b.text.length)[0]
-  expect(right?.text.includes('탐색')).toBe(false)
-  // 「누구 차례」 줄은 슬라임 오른쪽에 그대로
-  expect((await ui.find({ type: 'Text', text: /^▶ 작업 중/ }))?.text).toBe('▶ 작업 중')
-  await ui.unmount()
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    // 픽셀 그림은 없다
+    expect(await ui.find({ type: 'Raster' })).toBe(undefined)
+    expect(await ui.find({ type: 'Svg' })).toBe(undefined)
+    // 상태 칩: 그림 글자 + 상태 이름, 상태 색 배경(반전)
+    expect((await ui.find({ type: 'Box', key: 'state' }))?.text).toBe(' 💭 생각 중 ')
+    const chip = await ui.find({ type: 'Text', text: /^ 💭 생각 중 $/ })
+    expect([chip?.props.inverse, chip?.props.color]).toEqual([true, SLIME_SPEC.think.accent])
+    // 도우미는 칩 한 줄
+    expect((await ui.find({ type: 'Box', key: 'helpers' }))?.text).toBe('도우미  🔍 탐색 · 찾는 중 ')
+    // 오른쪽 위 ✕ 는 Claude Code 테두리 것이라 가려질 수 있다 → 왼쪽 위(맨 처음 단추)에 패널 닫기
+    expect((await ui.findAll({ type: 'Button' }))[0]?.key).toBe('close')
+    await ui.unmount()
+  }
 
-  const desk = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await desk.find({ type: 'Raster' })).toBe(undefined)
-  expect((await desk.find({ type: 'Svg' }))?.props.alt).toBe('젤리 슬라임: 생각 중')
-  await desk.unmount()
-
-  const narrow = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 38 } })
-  expect(await narrow.find({ type: 'Raster' })).toBe(undefined)
-  expect((await narrow.find({ type: 'Text', text: /^▶ 작업 중/ }))?.text).toBe('▶ 작업 중')
+  // 좁아도 칩은 그대로
+  const narrow = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 30 } })
+  expect((await narrow.find({ type: 'Box', key: 'state' }))?.text).toBe(' 💭 생각 중 ')
+  await narrow.press({ key: 'close' })
+  expect(closed).toEqual(['live-trace'])
   await narrow.unmount()
 })
 
-test('/trace 캐릭터 로 끄고 켜며, 설정은 저장소에 남는다', async ($, on) => {
+test('/trace 캐릭터(· 아이콘) 로 상태 칩을 끄고 켜며, 끄면 글 한 줄 · 설정은 저장소에 남는다', async ($, on) => {
   engine(on)
   const store = new Map<string, unknown>()
   on('store.get', (_, e) => ({ value: store.get(e.key) }))
@@ -896,23 +896,24 @@ test('/trace 캐릭터 로 끄고 켜며, 설정은 저장소에 남는다', asy
     store.set(e.key, e.value)
     return { value: undefined }
   })
-  const slimeShown = async () => {
+  const top = async () => {
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    const found = await ui.find({ type: 'Raster', key: 'slime' })
+    const chip = await ui.find({ type: 'Box', key: 'state' })
+    const plain = await ui.find({ type: 'Text', text: /^◦ 요청을 기다려요$/ })
     await ui.unmount()
-    return found !== undefined
+    return [chip !== undefined, plain !== undefined]
   }
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  expect(await slimeShown()).toBe(true)
+  expect(await top()).toEqual([true, false])
   const off = await $.command.run({ command: 'trace', args: '캐릭터' } as never)
-  expect(off.text).toBe('캐릭터를 껐습니다. 다시 켜려면 /trace 캐릭터')
+  expect(off.text).toBe('상태 아이콘을 껐습니다. 다시 켜려면 /trace 아이콘')
   expect(store.get('character')).toBe('off')
-  expect(await slimeShown()).toBe(false)
-  const back = await $.command.run({ command: 'trace', args: '캐릭터' } as never)
-  expect(back.text).toBe('캐릭터를 켰습니다.')
+  expect(await top()).toEqual([false, true])
+  const back = await $.command.run({ command: 'trace', args: '아이콘' } as never)
+  expect(back.text).toBe('상태 아이콘을 켰습니다.')
   expect(store.get('character')).toBe('on')
-  expect(await slimeShown()).toBe(true)
+  expect(await top()).toEqual([true, false])
 })
 
 // 걸린 시계 중 하나를 울리고 그 뒤 일이 끝날 때까지 기다림
@@ -923,69 +924,21 @@ const fire = async (timers: Timer[], pick: (t: Timer) => boolean) => {
   for (let k = 0; k < 5_000; k++) await Promise.resolve()
   return t !== undefined
 }
-const second = (t: Timer) => t.kind === 'every' && t.ms === 1000
-const slimeTick = (t: Timer) => t.kind === 'after'
 
-test('슬라임 시계: 0.2초마다 깨지 않고 상태 간격마다 한 장, 패널이 안 보여 거절되면 멈추고 다시 그려지면 1초 시계가 다시 건다', async ($, on) => {
+test('상태 칩은 움직이지 않는다: 패널을 그려도 그림 넘기기 시계(after)를 걸지 않고, 칸 갈아 끼우기(blit)도 없다', async ($, on) => {
   const timers: Timer[] = []
   engine(on, { timers })
   const blits: string[] = []
-  let deny = false
   on('ui.blit', (_, e) => {
     blits.push(e.key)
-    return { value: deny ? { deny: '안 그려짐' } : {} }
-  })
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  // 0.2초짜리 시계는 없다
-  expect(timers.some(t => t.ms === 200)).toBe(false)
-  // 아직 안 그려졌으면 1초 시계가 울려도 슬라임 시계를 걸지 않음
-  await fire(timers, second)
-  expect(timers.some(slimeTick)).toBe(false)
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await fire(timers, second)
-  // 쉬는 중(작업 없음) 간격 0.7초로 한 번 걸림
-  expect(timers.filter(slimeTick).map(t => t.ms)).toEqual([700])
-  await fire(timers, slimeTick)
-  expect(blits).toEqual(['slime'])
-  expect(timers.filter(slimeTick).length).toBe(1)
-  // 가려짐: 거절되면 멈춤(다시 걸지 않음)
-  deny = true
-  await fire(timers, slimeTick)
-  expect(blits.length).toBe(2)
-  expect(timers.some(slimeTick)).toBe(false)
-  await ui.unmount()
-  // 다시 그려지면 1초 시계가 다시 건다
-  deny = false
-  const again = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await fire(timers, second)
-  await fire(timers, slimeTick)
-  expect(blits.length).toBe(3)
-  await again.unmount()
-})
-
-test('그릴 때 시계 쪽 슬라임 상태를 화면과 맞춘다: 훅 막음 10초가 지나면 장 넘기기도 막힘(빨강)을 그만 그림', async ($, on) => {
-  const timers: Timer[] = []
-  const time = { skip: 0 }
-  engine(on, { timers, time })
-  on('tool.call', () => ({ result: {}, text: '' }))
-  on('classic.PreToolUse', () => ({ deny: 'resource-guard: 보류했습니다.' }))
-  let lastCells = ''
-  on('ui.blit', (_, e) => {
-    lastCells = 'cells' in e ? e.cells : ''
     return { value: {} }
   })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.turn.start({ text: '디스크 봐줘', turnId: 't1' })
-  await $.tool.call({ tool: 'Bash', command: 'df', description: '디스크 보기', tool_use_id: 'u1' } as never)
-  // 막은 직후 그리면 시계 쪽도 막힘
-  const blocked = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await blocked.unmount()
-  // 11초 건너뛴 뒤 다시 그림 → 생각 중으로 맞춰짐
-  time.skip = 11_000
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await fire(timers, second)
-  await fire(timers, slimeTick)
-  expect(lastCells).toBe(toCells(slimeFrame('think', 1)))
+  await fire(timers, t => t.kind === 'every' && t.ms === 1000)
+  await fire(timers, t => t.kind === 'every' && t.ms === 1000)
+  expect(timers.filter(t => t.kind === 'after')).toEqual([])
+  expect(blits).toEqual([])
   await ui.unmount()
 })
 

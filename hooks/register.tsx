@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { CoreEngineInterface, RasterProps, Register, StateDollar, SvgProps } from 'claude-code'
+import type { CoreEngineInterface, Register, StateDollar } from 'claude-code'
 
 import type {
   Call,
@@ -54,7 +54,7 @@ import {
   upsertLog,
   ymd,
 } from './describe'
-import { SLIME_SPEC, miniFrame, miniLabel, pickMini, pickState, slimeFrame, toCells, toSvg } from './slime'
+import { SLIME_SPEC, miniLabel, pickMini, pickState } from './slime'
 import type { SlimeState } from './slime'
 
 const PANE = 'live-trace'
@@ -123,16 +123,9 @@ async function toKorean($: ModelDollar, n: number, en: string): Promise<void> {
   const title = hasHangul(ko) ? ko : en
   await update($, groups, list => list.map(g => (g.n === n && g.title === KO_WAIT ? { ...g, title } : g)))
 }
-// 젤리 슬라임: 상태는 사건 · 그릴 때 정하고, 시계(flipSlime)는 상태별 간격마다 장만 넘겨 격자 칸만 갈아 끼운다
+// 상태 칩(그림 글자 + 상태 색): 그릴 때마다 상태를 새로 고른다 — 움직이는 그림 · 그림 시계 없음
 let characterOn = true
-let rasterDrawn = false
 let lastBlockAt: number | undefined
-let slime: { state: SlimeState; frame: number; endedAt: number | undefined; minis: SlimeState[] } = {
-  state: 'rest',
-  frame: 0,
-  endedAt: undefined,
-  minis: [],
-}
 
 // 작업 폴더 이름(패널 제목 · 기록 머리). 다시 불러오면 session.start 가 다시 채운다
 let where = ''
@@ -366,7 +359,7 @@ async function tick($: HostDollar): Promise<void> {
   await clean($, true)
 }
 
-/** 슬라임이 보여 줄 것: 가장 최근 작업 기준 상태 + 도우미 꼬마(셋까지) — 화면과 시계가 같은 계산을 쓴다 */
+/** 상태 칩이 보여 줄 것: 가장 최근 작업 기준 상태 + 도우미(셋까지) */
 const slimeView = (ts: readonly Task[], all: readonly Call[], agents: readonly Sub[], now: number) => {
   const t = ts.at(-1)
   const running =
@@ -389,69 +382,6 @@ const slimeView = (ts: readonly Task[], all: readonly Call[], agents: readonly S
     return st === undefined ? [] : [{ state: st, label: miniLabel(s.type, st) }]
   })
   return { state, endedAt: t?.endedAt, minis: minis.slice(0, 3), more: Math.max(0, minis.length - 3) }
-}
-
-// 도우미 꼬마 한 칸: 그림 8칸 + 양옆 1칸. 이름표 「탐색 · 찾는 중」 은 「탐색」 / 「찾는 중」 두 줄로 꼬마 밑 가운데에
-const MINI_COL = 10
-const miniLines = (label: string): string[] => label.split(' · ')
-
-/** 사건(도구 시작 · 끝, 턴 시작 · 끝, 도우미, 훅 막음) 때 슬라임 상태를 다시 정한다 */
-async function refreshSlime($: Pick<CoreEngineInterface, 'state' | 'clock'>): Promise<void> {
-  const v = slimeView(await read($, tasks), await read($, calls), await read($, subs), await $.clock.now())
-  slime = {
-    ...slime,
-    ...(v.state !== slime.state ? { state: v.state, frame: 0 } : {}),
-    endedAt: v.endedAt,
-    minis: v.minis.map(m => m.state),
-  }
-}
-
-type SlimeDollar = Pick<CoreEngineInterface, 'state' | 'clock' | 'ui'>
-// 슬라임 시계가 걸려 있나(엔진 규칙상 $ 는 변수에 담을 수 없어 1초 시계가 다시 건다)
-let slimeTimerOn = false
-
-/**
- * 다음 장 하나: 장 번호를 올리고 격자 칸만 갈아 끼운다(패널을 다시 그리지 않음).
- * 안 그려졌거나 갈아 끼우기가 거절되면(패널을 닫음 · 가려짐) false — 시계를 멈추고, 다시 그려질 때 이어 간다.
- */
-export async function flipSlime($: SlimeDollar): Promise<boolean> {
-  if (!characterOn || !rasterDrawn) return false
-  // 끝난 지 5분 → 쉬는 중(시각은 이때만 읽음)
-  if (slime.state === 'done' && slime.endedAt !== undefined && (await $.clock.now()) - slime.endedAt >= 5 * 60_000) {
-    await refreshSlime($)
-  }
-  // ponytail: 12 는 장 수(2 · 3 · 4 · 6)의 공배수 — 숫자가 끝없이 커지지 않게
-  slime.frame = (slime.frame + 1) % 12
-  const frames: [string, string][] = [
-    ['slime', toCells(slimeFrame(slime.state, slime.frame))],
-    ...slime.minis.map((m, i): [string, string] => [`mini-${i}`, toCells(miniFrame(m, slime.frame))]),
-  ]
-  for (const [key, cells] of frames) {
-    const r = await $.ui.blit({ requestId: PANE, key, cells }).catch(() => ({ deny: '보내지 못함' }))
-    if ('deny' in r && r.deny !== undefined) {
-      rasterDrawn = false
-      return false
-    }
-  }
-  return true
-}
-
-/** 시계가 안 돌고 있으면 건다: 지금 상태의 간격 뒤 한 장 넘기고, 이어 갈 수 있으면 다시 건다(0.2초마다 깨지 않음) */
-function kickSlime($: SlimeDollar): void {
-  if (slimeTimerOn || !characterOn || !rasterDrawn) return
-  slimeTimerOn = true
-  try {
-    $.clock.after(SLIME_SPEC[slime.state].ms, () => {
-      void flipSlime($)
-        .catch(() => false)
-        .then(go => {
-          slimeTimerOn = false
-          if (go) kickSlime($)
-        })
-    })
-  } catch {
-    slimeTimerOn = false
-  }
 }
 
 /** 요청 · 세션 시작 훅의 작업: 도는 작업이 있으면 그것, 없으면 -1(다음 작업이 가져감) */
@@ -505,8 +435,6 @@ export const register: Register = (on, options) => {
       void read($, tasks).then(ts => {
         if (ts.some(t => t.status === 'running')) $.ui.invalidate('ui.render')
       })
-      // 슬라임 시계가 멈춰 있고(패널을 닫았다 열었음 · 다시 불러옴) 패널이 그려져 있으면 다시 건다
-      kickSlime($)
     })
     // 디스크 · 메모리: 바로 한 번, 그 뒤 20초마다(값은 세션끼리 나눠 씀). 정리는 윈도우에서만
     canClean = (await $.env.get('LOCALAPPDATA')) !== undefined
@@ -516,17 +444,13 @@ export const register: Register = (on, options) => {
     $.clock.every(PROBE_MS, () => {
       void tick($).catch(() => undefined)
     })
-    // 젤리 슬라임: 끄고 켠 설정은 세션이 바뀌어도 남는다(/trace 캐릭터)
+    // 상태 칩: 끄고 켠 설정은 세션이 바뀌어도 남는다(/trace 아이콘 · 예전 이름 /trace 캐릭터)
     try {
       characterOn = (await $.store.get('character')) !== 'off'
     } catch {
       characterOn = true
     }
-    // 다시 불러오면 시계가 멈추므로 새로 건다 — 화면이 그려지면 아래 1초 시계가 kickSlime 으로 시작
-    slimeTimerOn = false
-    void refreshSlime($)
-      .catch(() => undefined)
-      .then(() => $.ui.invalidate('ui.render'))
+    $.ui.invalidate('ui.render')
 
     return next(e)
   })
@@ -537,8 +461,8 @@ export const register: Register = (on, options) => {
 
       return { text: last ? storyText(last) : '아직 끝난 작업이 없습니다.' }
     }
-    // 젤리 슬라임 끄고 켜기 — 저장소에 남겨 세션이 바뀌어도 그대로
-    if (e.args.trim() === '캐릭터') {
+    // 상태 칩 끄고 켜기 — 저장소에 남겨 세션이 바뀌어도 그대로(예전 이름 「캐릭터」 도 받음)
+    if (e.args.trim() === '아이콘' || e.args.trim() === '캐릭터') {
       characterOn = !characterOn
       try {
         await $.store.set('character', characterOn ? 'on' : 'off')
@@ -547,7 +471,7 @@ export const register: Register = (on, options) => {
       }
       $.ui.invalidate('ui.render')
 
-      return { text: characterOn ? '캐릭터를 켰습니다.' : '캐릭터를 껐습니다. 다시 켜려면 /trace 캐릭터' }
+      return { text: characterOn ? '상태 아이콘을 켰습니다.' : '상태 아이콘을 껐습니다. 다시 켜려면 /trace 아이콘' }
     }
     await $.ui.open({ id: PANE, title: titleOf(), columns: 52, rows: 14 })
 
@@ -598,7 +522,6 @@ export const register: Register = (on, options) => {
     } else {
       await update($, subs, list => list.map((s): Sub => (s.id === e.agentId ? { ...s, status: 'running', ms: undefined } : s)))
     }
-    await refreshSlime($).catch(() => undefined)
 
     return next(e)
   })
@@ -683,7 +606,6 @@ export const register: Register = (on, options) => {
       await update($, subs, list =>
         list.map((s): Sub => (s.id === e.agentId ? { ...s, status: 'done', ms: now - s.startedAt } : s)),
       )
-      await refreshSlime($).catch(() => undefined)
 
       return next(e)
     }
@@ -718,7 +640,6 @@ export const register: Register = (on, options) => {
         // 기록 파일을 못 써도 패널은 그대로
       }
     }
-    await refreshSlime($).catch(() => undefined)
 
     return next(e)
   })
@@ -741,7 +662,6 @@ export const register: Register = (on, options) => {
         s.key !== key ? s : spawned.deny !== undefined ? { ...s, status: 'denied' } : { ...s, id: spawned.agentId },
       ),
     )
-    await refreshSlime($).catch(() => undefined)
 
     return spawned
   }).catch(($, e, next) => next(e)) // 관찰 전용
@@ -780,10 +700,9 @@ export const register: Register = (on, options) => {
   on('classic.PreToolUse', async ($, e, next) => {
     const r = await next(e)
     try {
-      // 훅이 막으면 슬라임이 10초 동안 막힘(빨강)
+      // 훅이 막으면 상태 칩이 10초 동안 막힘(빨강)
       if (r.deny !== undefined) {
         lastBlockAt = await $.clock.now()
-        await refreshSlime($)
       }
       await noteToolHook($, e.tool_use_id, {
         ...(r.deny !== undefined ? { deny: r.deny } : {}),
@@ -881,11 +800,9 @@ export const register: Register = (on, options) => {
       ...(e.agentId !== undefined ? { agent: e.agentId } : {}),
     }
     await update($, calls, list => [...list, call].slice(-300))
-    await refreshSlime($).catch(() => undefined)
     const finish = async (status: CallStatus) => {
       const ms = (await $.clock.now()) - startedAt
       await update($, calls, list => list.map(c => (c.id === call.id ? { ...c, status, ms } : c)))
-      await refreshSlime($).catch(() => undefined)
     }
     try {
       const ran = await next(e)
@@ -1033,61 +950,50 @@ export const register: Register = (on, options) => {
         {turnText}
       </Text>
     )
-    // 젤리 슬라임: 맨 위 왼쪽(터미널은 16칸 × 8줄 격자, 데스크톱 · VS Code 는 SVG 한 장). 폭 40칸 미만 · 끔 · 모바일이면 없음
-    const els = $.ui.resolve(e) as unknown as {
-      Raster?: (p: RasterProps) => JSX.Element
-      Svg?: (p: SvgProps) => JSX.Element
-    }
-    // Raster 는 터미널 전용(다른 화면 표에선 아무것도 안 그리는 자리) → 화면 이름으로 고른다
-    const R = e.surface === 'terminal' ? els.Raster : undefined
-    const S = e.surface === 'desktop' || e.surface === 'vscode' ? els.Svg : undefined
-    const showSlime = characterOn && cols >= 40 && (R !== undefined || S !== undefined)
+    // 맨 위: 왼쪽 위 [ ✕ 닫기 ](오른쪽 위 ✕ 는 Claude Code 테두리 것이라 가려질 수 있다) · 상태 칩 · 지금 · 도우미 칩.
+    // 상태 칩 = 그림 글자 + 상태 이름(작업 중) 또는 「누구 차례」 글, 상태 색 배경. 움직이는 그림은 없다(눈이 피곤하다는 요청)
+    const showIcon = characterOn
     const view = slimeView(ts, all, agents, now)
-    if (e.surface === 'terminal') {
-      rasterDrawn = showSlime
-      if (showSlime) {
-        // 그릴 때 시계 쪽 상태를 화면과 맞춘다(훅 막음 10초 지남 · 꼬마가 빠짐 같은 시각 변화도 여기서 반영)
-        if (view.state !== slime.state) slime = { ...slime, state: view.state, frame: 0 }
-        slime.endedAt = view.endedAt
-        slime.minis = view.minis.map(m => m.state)
-      }
-    }
-    const frameNow = view.state === slime.state ? slime.frame : 0
-    const art = (grid: (string | null)[][], key: string, columns: number, rows: number, alt: string) => {
-      if (R) return <R key={key} columns={columns} rows={rows} cells={toCells(grid)} />
-      return S ? <S source={toSvg(grid, 6)} alt={alt} width={columns * 6} /> : null
-    }
-    // 슬라임 오른쪽: 「누구 차례」 · 지금 하는 일. 도우미 꼬마는 슬라임 아래 따로 한 줄(꼬마마다 이름표를 바로 밑에)
-    // — 오른쪽 칸에 같이 쌓으면 슬라임(8줄)보다 길어져 꼬마가 아래 오른쪽 구석으로 밀린다. 캐릭터가 없으면 「누구 차례」 한 줄만
-    const Top = (lines: JSX.Element[]) =>
-      showSlime ? (
-        <Box flexDirection="column" marginBottom={1}>
-          <Box flexDirection="row">
-            {art(slimeFrame(view.state, frameNow), 'slime', 16, 8, `젤리 슬라임: ${SLIME_SPEC[view.state].label}`)}
-            <Box flexDirection="column" paddingLeft={1} flexShrink={1}>
-              {turnBanner}
-              {lines}
-            </Box>
-          </Box>
-          {view.minis.length > 0 && (
-            <Box flexDirection="row" columnGap={1}>
-              {view.minis.map((m, i) => (
-                <Box key={`helper-${i}`} flexDirection="column" width={MINI_COL} alignItems="center">
-                  {art(miniFrame(m.state, frameNow), `mini-${i}`, 8, 4, m.label)}
-                  {miniLines(m.label).map(l => (
-                    <Text color={SLIME_SPEC[m.state].accent} wrap="wrap">
-                      {l}
-                    </Text>
-                  ))}
-                </Box>
-              ))}
-              {view.more > 0 && <Text dimColor>{`+${view.more}`}</Text>}
-            </Box>
-          )}
+    const chipText =
+      latestTask?.status === 'running' && !asking ? SLIME_SPEC[view.state].label : turnText.replace(/^\S+ /, '')
+    const StateChip = (s: SlimeState, text: string) => (
+      <Text bold inverse color={SLIME_SPEC[s].accent} wrap="wrap">
+        {` ${SLIME_SPEC[s].icon} ${text} `}
+      </Text>
+    )
+    const helpersText = `도우미 ${view.minis.map(m => `  ${SLIME_SPEC[m.state].icon} ${m.label} `).join(' ')}${view.more > 0 ? `  +${view.more}` : ''}`
+    const Top = (lines: JSX.Element[]) => (
+      <Box flexDirection="column" marginBottom={1}>
+        <Box flexDirection="row">
+          <Button key="close" dimColor onPress={() => void $.ui.close({ id: PANE })}>
+            ✕ 닫기
+          </Button>
         </Box>
-      ) : (
-        turnBanner
-      )
+        {/* 이름(key)은 묶음에 — 글 요소의 key 는 남지 않는다 */}
+        {showIcon ? <Box key="state">{StateChip(view.state, chipText)}</Box> : turnBanner}
+        {showIcon && lines}
+        {showIcon && view.minis.length > 0 && (
+          <Box key="helpers">
+            <Text wrap="wrap">
+              <Text dimColor>도우미</Text>
+              {view.minis.map(m => (
+                <Text>
+                  {' '}
+                  {StateChip(m.state, m.label)}
+                </Text>
+              ))}
+              {view.more > 0 && <Text dimColor>{`  +${view.more}`}</Text>}
+            </Text>
+          </Box>
+        )}
+      </Box>
+    )
+    // 맨 위가 쓰는 줄: 닫기 단추 1 + 칩(또는 「누구 차례」) + 도우미 칩 + 아래 여백 1
+    const topRows =
+      1 +
+      (showIcon ? linesOf(` ${SLIME_SPEC[view.state].icon} ${chipText} `, cols) : linesOf(turnText, cols)) +
+      (showIcon && view.minis.length > 0 ? linesOf(helpersText, cols) : 0) +
+      1
     const hudBox =
       hud !== '' || hostRow !== null ? (
         <Box flexDirection="column" marginTop={1}>
@@ -1275,7 +1181,7 @@ export const register: Register = (on, options) => {
       const outer = taskNotes.filter(h => h.group === 0).slice(-3)
       used +=
         2 + // 카드 테두리
-        (showSlime ? 0 : linesOf(`지금 ${nowText}`, cardW)) + // 슬라임이 있으면 「지금」 은 슬라임 오른쪽
+        linesOf(`지금 ${nowText}`, showIcon ? cols : cardW) + // 칩이 있으면 「지금」 은 칩 아래(카드 밖), 없으면 카드 안
         3 +
         asks.reduce((n, a) => n + linesOf(`추가 요청 ${a}`, cardW), 0) +
         (asks.length > 0 ? 1 : 0) + // 추가 요청 아래 가로줄
@@ -1283,7 +1189,7 @@ export const register: Register = (on, options) => {
       head = Card(
         'warning',
         <Box flexDirection="column">
-          {!showSlime && Row('지금', nowText, { bold: true })}
+          {!showIcon && Row('지금', nowText, { bold: true })}
           {asks.map(a => Row('추가 요청', firstSentence(a)))}
           {/* 추가 요청 아래 흐린 가로줄 — 아래 ⚑ 알림 · 진행 줄과 갈려 보이게 */}
           {asks.length > 0 && <Text dimColor>{'─'.repeat(Math.max(10, cardW))}</Text>}
@@ -1397,15 +1303,7 @@ export const register: Register = (on, options) => {
 
     const bgRows = activeAgents.length > 0 || bgs.length > 0 ? 2 + activeAgents.length * 2 + bgs.length : 0
     used +=
-      linesOf(turnText, cols) +
-      // 슬라임 자리: 8줄(+ 아래 한 줄) — 꼬마가 있으면 오른쪽이 더 길어짐
-      (showSlime
-        ? Math.max(0, 9 - linesOf(turnText, cols)) +
-          // 꼬마 그림 4줄 + 가장 긴 이름표(종류 / 상태가 10칸에서 접힌 줄 수)
-          (view.minis.length > 0
-            ? 4 + Math.max(...view.minis.map(m => miniLines(m.label).reduce((n, l) => n + linesOf(l, MINI_COL), 0)))
-            : 0)
-        : 0) +
+      topRows +
       bgRows +
       (hud !== '' || hostRow !== null ? 1 : 0) +
       (hud !== '' ? 1 : 0) +
