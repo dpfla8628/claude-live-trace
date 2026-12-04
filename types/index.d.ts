@@ -17,6 +17,8 @@ export type Call = {
   agent?: string
   /** 문서 파일(.md · .txt) 수정 */
   isDoc?: boolean
+  /** 읽거나 고친 파일의 전체 경로(근거 파일 고르기 · 링크) */
+  path?: string
   status: CallStatus
   startedAt: number
   ms?: number
@@ -25,11 +27,13 @@ export type Call = {
 /** Claude 가 도구 전에 쓴 문장 하나 = 묶음 하나 */
 export type Group = { n: number; task: number; title: string; tools: string[]; step?: { n: number; m: number } }
 
-export type EvidenceKind = 'commit' | 'external' | 'guide' | 'skill'
-export type Evidence = { kind: EvidenceKind; text: string; task: number; group: number; count: number }
+/** file = 읽은 파일(근거 칸에서 Call 로 고름 — 근거 기록에는 쌓지 않음) */
+export type EvidenceKind = 'commit' | 'external' | 'guide' | 'skill' | 'file'
+/** href = 누르면 여는 곳: 웹 주소 또는 파일 전체 경로(없으면 글만) */
+export type Evidence = { kind: EvidenceKind; text: string; task: number; group: number; count: number; href?: string }
 
 /** 카드의 근거 한 줄: 무엇을 봤나(text) + 그 단계에서 Claude 가 쓴 이유 문장(why) */
-export type Item = { kind: EvidenceKind; text: string; why?: string }
+export type Item = { kind: EvidenceKind; text: string; why?: string; href?: string }
 
 /** 사용자 설정 훅이 끼어든 일: 막음 · 확인을 물음 · 고침 · 지시를 덧붙임, 그리고 규칙 문서(CLAUDE.md 등)를 불러옴 */
 export type HookAct = 'block' | 'ask' | 'edit' | 'note' | 'load'
@@ -52,6 +56,8 @@ export type Task = {
   /** 세션 안에서 1부터 */
   id: number
   request: string
+  /** 작은 모델이 줄인 한국어 제목(없으면 요청 첫 문장) */
+  title?: string
   status: TurnStatus
   startedAt: number
   /** 지금(또는 마지막) 턴이 시작한 때 */
@@ -99,6 +105,7 @@ export type Story = {
   /** 작업 폴더 이름 */
   where?: string
   request: string
+  title?: string
   /** 작업 중에 더 받은 요청 */
   asks?: string[]
   status: TurnStatus

@@ -1,8 +1,10 @@
 {
   "name": "live-trace",
-  "version": "0.10.0",
-  "description": "옆 패널에 지금 하는 일·왜·근거(스킬·지침·커밋)·훅이 한 일·불러온 규칙·진행률·백그라운드·컴퓨터 여유를 한국어로 보여 주고, 디스크가 모자라면 뒤에서 정리하고 Claude 에게 여유에 맞춰 일하라고 안내하며, 끝난 작업은 설명 카드와 날짜별 기록으로 남긴다",
-  "author": { "name": "dpfla8628" },
+  "version": "0.11.0",
+  "description": "옆 패널에 지금 하는 일·왜·근거(스킬·지침·커밋·읽은 파일, 누르면 열리는 링크)·훅이 한 일·불러온 규칙·진행률·백그라운드·컴퓨터 여유를 한국어로 보여 주고, 새 요청마다 짧은 한국어 제목을 붙이며, 디스크가 모자라면 뒤에서 정리하고 Claude 에게 여유에 맞춰 일하라고 안내하며, 끝난 작업은 설명 카드와 날짜별 기록으로 남긴다",
+  "author": {
+    "name": "dpfla8628"
+  },
   "license": "MIT",
   "repository": "https://github.com/dpfla8628/claude-live-trace",
   "homepage": "https://github.com/dpfla8628/claude-live-trace",
@@ -12,6 +14,18 @@
       "title": "디스크 자동 정리",
       "description": "C 드라이브 여유가 2GB 아래로 떨어지면 사흘 넘은 임시 파일 · npm 내려받기 캐시 · 사흘 넘은 npx 패키지(지금 쓰는 것은 남김) · 사흘 넘은 지난 Claude 세션 임시 폴더를 뒤에서 지웁니다(윈도우만). 꺼 두어도 [ 정리하기 ] 버튼으로 직접 지울 수 있습니다.",
       "default": false
+    },
+    "jiraUrl": {
+      "type": "string",
+      "title": "지라 주소 틀",
+      "description": "판단 근거의 지라 키를 링크로 만들 주소. {key} 자리에 키가 들어갑니다. 예: https://jira.example.com/browse/{key} — 비워 두면 도구 결과에 주소가 있을 때만 링크, 없으면 글만.",
+      "default": ""
+    },
+    "wikiUrl": {
+      "type": "string",
+      "title": "위키 주소 틀",
+      "description": "판단 근거의 위키 페이지 번호를 링크로 만들 주소. {id} 자리에 번호가 들어갑니다. 예: https://wiki.example.com/pages/viewpage.action?pageId={id} — 비워 두면 도구 결과에 주소가 있을 때만 링크, 없으면 글만.",
+      "default": ""
     }
   },
   "types": "./types/index.d.ts"

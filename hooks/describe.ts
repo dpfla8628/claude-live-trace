@@ -1,5 +1,5 @@
 // 도구 호출을 사람이 읽는 한국어로 바꾸는 순수 함수들(엔진 호출 없음)
-import type { Evidence, Group, HookAct, HookNote, Host, Item, Phase, Story } from '../types'
+import type { Call, Evidence, Group, HookAct, HookNote, Host, Item, Phase, Story } from '../types'
 
 type Args = Record<string, unknown>
 
@@ -236,23 +236,42 @@ export const memoTitle = (index: string, path: string): string | undefined => {
   return undefined
 }
 
+/** 지라 · 위키 주소 틀(설정 userConfig): 「https://…/browse/{key}」 · 「https://…?pageId={id}」 */
+export type LinkTemplates = { jira?: string; wiki?: string }
+// 도구 결과 글에서 그 키가 낱말로 든 웹 주소(ABC-1 을 찾을 때 ABC-12 주소는 아님)
+const urlIn = (text: string, id: string): string | undefined => {
+  const re = new RegExp(`(?<![\\w-])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`)
+  return text.match(/https?:\/\/[^\s"'<>()[\]]+/g)?.find(u => re.test(u))
+}
+const fill = (tpl: string | undefined, hole: string, v: string): string | undefined =>
+  tpl !== undefined && /^https?:\/\//.test(tpl) && tpl.includes(hole) ? tpl.replace(hole, encodeURIComponent(v)) : undefined
+
 /** 도구 호출 하나에서 뽑는 근거. memoIndex = 읽은 메모가 있는 폴더의 MEMORY.md */
-export const evidenceOf = (tool: string, a: Args, text: string, group: number, memoIndex = ''): Evidence[] => {
+export const evidenceOf = (
+  tool: string,
+  a: Args,
+  text: string,
+  group: number,
+  memoIndex = '',
+  links: LinkTemplates = {},
+): Evidence[] => {
   const out: Evidence[] = []
   // 작업 번호는 부르는 쪽이 채운다
-  const add = (kind: Evidence['kind'], t: string) => out.push({ kind, text: t, task: 0, group, count: 1 })
+  const add = (kind: Evidence['kind'], t: string, href?: string) =>
+    out.push({ kind, text: t, task: 0, group, count: 1, ...(href !== undefined ? { href } : {}) })
   const path = str(a.file_path)
   if (tool === 'Read' && path !== '') {
     const kind = docKind(path)
     const skill = skillOf(path)
     const stem = stemOf(path)
     if (skill !== undefined) add('skill', skill)
+    // 지침은 읽은 문서 경로를 달아 「따른 지침」 이름이 링크가 되게
     if (kind === '지침 메모') {
       const title = memoTitle(memoIndex, path)
-      if (title !== undefined) add('guide', title)
-    } else if (kind === '프로젝트 규칙') add('guide', '프로젝트 규칙')
+      if (title !== undefined) add('guide', title, path)
+    } else if (kind === '프로젝트 규칙') add('guide', '프로젝트 규칙', path)
     else if (GUIDE_KINDS.includes(kind) && !/^SKILL$/i.test(stem) && hasHangul(stem)) {
-      add('guide', skill !== undefined ? `${stem} (${skill} 스킬)` : stem)
+      add('guide', skill !== undefined ? `${stem} (${skill} 스킬)` : stem, path)
     }
   }
   if (tool === 'Skill' && str(a.skill) !== '') add('skill', str(a.skill))
@@ -278,10 +297,17 @@ export const evidenceOf = (tool: string, a: Args, text: string, group: number, m
     const node = str(a.nodeId) || str(a.node_id)
     const key = str(a.issue_key) || str(a.issueKey)
     const page = str(a.page_id) || str(a.pageId)
-    if (mcp[0] === 'figma' && node !== '') add('external', `피그마 노드 ${node}`)
-    if (key !== '') add('external', `지라 ${key}`)
-    if (page !== '') add('external', `위키 ${page}`)
-    if (mcp[0] === 'obsidian' && str(a.path) !== '') add('external', `옵시디언 ${base(str(a.path))}`)
+    const file = str(a.fileKey) || str(a.file_key)
+    // 피그마는 공개 주소 — 파일 키를 알 때만(모르면 글만)
+    if (mcp[0] === 'figma' && node !== '')
+      add(
+        'external',
+        `피그마 노드 ${node}`,
+        file !== '' ? `https://www.figma.com/design/${file}/?node-id=${node.replace(/:/g, '-')}` : undefined,
+      )
+    if (key !== '') add('external', `지라 ${key}`, urlIn(text, key) ?? fill(links.jira, '{key}', key))
+    if (page !== '') add('external', `위키 ${page}`, urlIn(text, page) ?? fill(links.wiki, '{id}', page))
+    if (mcp[0] === 'obsidian' && str(a.path) !== '') add('external', `옵시디언 ${base(str(a.path))}`, str(a.path))
   }
   return out
 }
@@ -451,11 +477,128 @@ export const asksUser = (answer: string): boolean => {
 /** 요청의 첫 문장(카드에서 길게 늘어지지 않게) */
 export const firstSentence = (s: string, n = 120): string => clip(s.replace(/([.!?])\s[\s\S]*$/, '$1'), n)
 
-/** 근거 한 줄: 커밋은 해시를 떼고 「변경 기록 「제목」」, 나머지는 그대로 */
-export const itemText = (i: Pick<Item, 'kind' | 'text'>): string =>
-  i.kind === 'commit' ? `변경 기록 「${i.text.replace(/^[0-9a-f]{7,40}\s+/, '')}」` : i.text
-/** 기록 파일용: 해시까지 남기고 이유를 괄호로 */
-const logItem = (i: Item): string => `${i.text}${i.why !== undefined ? ` (왜: ${i.why})` : ''}`
+// ── 요약 제목 ──
+const TASK_MARK = '=== TASK ==='
+/**
+ * 요약 없이 정하는 제목: Orca 알림은 고정. 지시서는 TASK 절 첫 줄이 # 제목이거나 「# 작업:」 줄이 있을 때만(한글일 때).
+ * 본문 중간의 소제목(## 볼 것 · ## 배경)은 제목이 아니라 요약에 맡긴다
+ */
+export const fixedTitle = (text: string): string | undefined => {
+  if (/^You have \d+ orchestration messages?\b/.test(text.trim())) return '레인 메시지 확인'
+  const lines = text.split(TASK_MARK)[1]?.split('\n').map(l => l.trim()).filter(Boolean) ?? []
+  const work = /^#+\s*작업\s*[:：]/
+  const head = lines.find(l => work.test(l)) ?? (lines[0]?.startsWith('#') ? lines[0] : undefined)
+  const t = clip((head ?? '').replace(work, '').replace(/^#+\s*/, ''), 40)
+  return hasHangul(t) ? t : undefined
+}
+/** 요약에 넘길 글: 지시서는 TASK 절만, 붙여넣기 표시는 떼고 1,500자까지 */
+export const titleInput = (text: string): string => {
+  const i = text.indexOf(TASK_MARK)
+  return (i >= 0 ? text.slice(i + TASK_MARK.length) : text)
+    .replace(/<\/?pasted_content[^>]*>/g, '')
+    .trim()
+    .slice(0, 1500)
+}
+/** 바로 앞 제목 하나만 문맥으로, 요청은 <요청> 으로 감싼다(안의 표시는 지워 빠져나가지 못하게) */
+export const titlePrompt = (prev: string | undefined, req: string): string =>
+  `${prev ? `앞 작업 제목: ${prev}\n\n` : ''}<요청>\n${req.replace(/<\/?요청>/g, '')}\n</요청>`
+// 요약 대신 설명 · 사과를 낸 답(문장 꼴만 — 「고객 상태 요약 느림 확인」 같은 화면 이름은 통과)
+const META = /^요약|요약(?:하면|할 수|입니다)|죄송|제목은|요청이므로|명사구|할 수 없/
+// 문장으로 끝난 답(질문에 답함 · 생각을 냄 · 「고쳤다」). 「확인 필요」 같은 명사구는 통과
+const SENTENCE_END = /(?:[아어해세에예죠]요|다|까|[?？])$/
+/** haiku 답 → 제목. 못 쓰는 답이면 undefined(부르는 쪽이 요청 첫 문장으로) */
+export const cleanTitle = (s: string, prev?: string): string | undefined => {
+  const raw = (s.split('\n').map(l => l.trim()).find(Boolean) ?? '')
+    .replace(/^[#>*\-\s]+/, '')
+    .replace(/\*\*/g, '')
+    .replace(/^제목\s*[:：]\s*/, '')
+    .replace(/[.。]$/, '')
+    .replace(/^[「『"'“‘`]+|[」』"'”’`]+$/g, '')
+    .replace(/\s*\([^()]*\)$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  // 앞 제목을 그대로 베끼면 「이어서」 하나만 붙인다(앞 제목에 이미 있어도 겹치지 않게)
+  const p = prev?.replace(/( 이어서)+$/, '')
+  const t = p && raw.replace(/( 이어서)+$/, '') === p ? `${p} 이어서` : raw
+  // 화면 36칸(한글 18자)까지 — 30칸이면 실측 제목 13개 중 7개가 버려졌다
+  if (!hasHangul(t) || cells(t) > 36 || META.test(t) || SENTENCE_END.test(t)) return undefined
+  return t
+}
+
+// ── 판단 근거 한 줄 · 링크 ──
+const CONVENTIONAL = /^(?:feat|fix|chore|docs|refactor|perf|test|style|build|ci|revert)(?:\([^)]{1,30}\))?!?:\s+(?=\S)/i
+/** [이름표, 내용]: 커밋은 해시 · conventional 머리말을 떼고 「지난 커밋」, 파일은 종류, 외부는 첫 낱말 */
+export const basisParts = (i: Pick<Item, 'kind' | 'text' | 'href'>): [string, string] => {
+  if (i.kind === 'commit') return ['지난 커밋', i.text.replace(/^[0-9a-f]{7,40}\s+/, '').replace(CONVENTIONAL, '')]
+  if (i.kind === 'file') {
+    const k = docKind(i.href ?? i.text)
+    return [k === '문서' || k === '설정' ? k : '소스', i.text]
+  }
+  const m = /^(\S+)\s+(.+)$/.exec(i.text)
+  return m ? [m[1] ?? '', m[2] ?? ''] : ['', i.text]
+}
+/**
+ * 누르면 여는 주소: 웹 주소는 그대로, 절대 경로는 file:///(Orca 터미널이 자기 편집기로 엶).
+ * 한글 · 빈칸은 인코딩, # · ? 는 줄 번호 · 질의로 읽히지 않게 %23 · %3F. 상대 경로 · UNC 는 없음.
+ * 엔진은 2,048자 넘는 주소가 든 그림을 통째로 거절하므로 2,000자가 넘으면 글로만.
+ */
+export const linkOf = (p: string | undefined): string | undefined => {
+  if (p === undefined) return undefined
+  const n = p.replace(/\\/g, '/')
+  const enc = (s: string) => encodeURI(s).replace(/#/g, '%23').replace(/\?/g, '%3F')
+  try {
+    // 웹 주소도 인코딩한 뒤 길이로 잰다(엔진이 재는 길이 · 한글 1자 = 9자)
+    if (/^https?:\/\//.test(p)) return encodeURI(p).length <= 2000 ? p : undefined
+    const url = /^[A-Za-z]:\//.test(n) ? `file:///${enc(n)}` : /^\/(?!\/)/.test(n) ? `file://${enc(n)}` : undefined
+    return url !== undefined && url.length <= 2000 ? url : undefined
+  } catch {
+    return undefined // 외짝 대리 문자 → URIError
+  }
+}
+
+// 근거로 안 치는 파일: 도구 결과 · 임시 폴더, 지침 · 스킬 문서(따른 지침 칸에 나옴), 그림
+const SCRATCH = /[\\/](tool-results|Temp|tmp|scratchpad)[\\/]/i
+const NOT_BASIS = [...GUIDE_KINDS, '그림']
+const EDITS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']
+/**
+ * 근거로 칠 읽은 파일: 본 흐름(도우미 아님)의 Read 만, 이번에 고친 파일은 뺀다.
+ * 최종 답에 이름이 나온 것 먼저, 그다음 최근에 읽은 것. 이름이 겹치면 「상위폴더/이름」.
+ * ponytail: Read 도구만 셈 — cat · sed 로 읽은 것과 도우미가 읽은 것은 못 잡음
+ */
+export const filesRead = (calls: readonly Pick<Call, 'tool' | 'path' | 'agent'>[], answer = ''): Item[] => {
+  const edited = new Set(calls.filter(c => EDITS.includes(c.tool)).map(c => c.path))
+  const recent: string[] = []
+  for (const c of [...calls].reverse()) {
+    const p = c.path
+    if (c.tool !== 'Read' || p === undefined || c.agent !== undefined || recent.includes(p) || edited.has(p)) continue
+    if (SCRATCH.test(p) || NOT_BASIS.includes(docKind(p))) continue
+    recent.push(p)
+  }
+  const said = (p: string) => answer !== '' && answer.includes(base(p))
+  const paths = [...recent.filter(said), ...recent.filter(p => !said(p))]
+  const name = (p: string) =>
+    paths.filter(q => base(q) === base(p)).length > 1 ? p.replace(/\\/g, '/').split('/').slice(-2).join('/') : base(p)
+  return paths.map(p => ({ kind: 'file' as const, text: name(p), href: p }))
+}
+/** 종류마다 돌아가며 하나씩 n 개까지 고른 뒤, 종류 순으로 묶어 낸다(한 종류가 칸을 다 차지하지 않게) */
+export const pickBasis = <T>(groups: readonly (readonly T[])[], n: number): T[] => {
+  const take = groups.map(() => 0)
+  for (let left = n, moved = true; left > 0 && moved; ) {
+    moved = false
+    groups.forEach((g, i) => {
+      if (left > 0 && (take[i] ?? 0) < g.length) {
+        take[i] = (take[i] ?? 0) + 1
+        left--
+        moved = true
+      }
+    })
+  }
+  return groups.flatMap((g, i) => g.slice(0, take[i]))
+}
+
+/** 기록 파일용: 해시 · 경로 · 주소까지 남기고 이유를 괄호로 */
+const logItem = (i: Item): string =>
+  `${i.text}${i.href !== undefined ? ` <${i.href}>` : ''}${i.why !== undefined ? ` (왜: ${i.why})` : ''}`
 
 /** 훅이 준 글의 첫 줄: 머리표 · 태그 줄은 건너뛰고, 「(cpu=39% …)」 같은 상태 숫자 괄호는 뗀다 */
 export const hookLine = (s: string): string => {
@@ -516,7 +659,7 @@ export const upsertLog = (old: string, key: string, story: string): string => {
 /** /trace 설명 과 날짜별 기록에 쓰는 글 */
 export const storyText = (s: Story): string =>
   [
-    `### ${hhmm(s.at)} ${s.where ? `[${s.where}] ` : ''}${clip(s.request, 60) || '(이어서 한 작업)'}`,
+    `### ${hhmm(s.at)} ${s.where ? `[${s.where}] ` : ''}${s.title ?? (clip(s.request, 60) || '(이어서 한 작업)')}`,
     `- 상황: ${s.request || '(이어서 한 작업)'}`,
     ...(s.asks ?? []).map(a => `- 작업 중 추가 요청: ${a}`),
     `- 쓴 스킬: ${or(s.skills.map(logItem))}`,
