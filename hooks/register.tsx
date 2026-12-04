@@ -31,6 +31,7 @@ import {
   duration,
   evidenceOf,
   filesRead,
+  shellFiles,
   firstSentence,
   fixedTitle,
   groupLabel,
@@ -247,9 +248,9 @@ const withWhy = (x: Pick<Evidence, 'kind' | 'text' | 'group' | 'href'>, gs: read
 /**
  * 판단 근거 5줄: 외부(지라 · 위키 · 피그마) → 커밋 → 읽은 문서 → 읽은 소스 · 설정을 돌아가며 하나씩.
  * 끝난 작업(answer 있음)은 최종 답에 해시가 나온 커밋 · 이름이 나온 파일을 먼저, 작업 중엔 최근 것부터.
- * 카드와 작업 중 칸이 같이 쓴다.
+ * 카드와 작업 중 칸이 같이 쓴다. own = 이 작업의 동작 전부(도우미 것 포함 — 도우미가 읽은 파일도 근거)
  */
-const basisOf = (ev: readonly Evidence[], mine: readonly Call[], gs: readonly Group[], answer?: string): Item[] => {
+const basisOf = (ev: readonly Evidence[], own: readonly Call[], gs: readonly Group[], answer?: string): Item[] => {
   const newest = (k: Evidence['kind']) => ev.filter(x => x.kind === k).sort((a, b) => b.group - a.group)
   const commits = ev.filter(x => x.kind === 'commit')
   const cited =
@@ -259,7 +260,7 @@ const basisOf = (ev: readonly Evidence[], mine: readonly Call[], gs: readonly Gr
           answer,
         ).flatMap(t => commits.filter(x => x.text === t).slice(0, 1))
       : newest('commit')
-  const files = filesRead(mine, answer)
+  const files = filesRead(own, answer)
   const isDoc = (i: Item) => docKind(i.href ?? i.text) === '문서'
   return pickBasis<Item>(
     [
@@ -272,16 +273,17 @@ const basisOf = (ev: readonly Evidence[], mine: readonly Call[], gs: readonly Gr
   )
 }
 
-/** 끝난 작업 → 작업 설명 */
+/** 끝난 작업 → 작업 설명. own = 이 작업의 동작 전부(도우미 것은 근거 파일에만 쓴다) */
 const buildStory = (
   t: Task,
-  mine: readonly Call[],
+  own: readonly Call[],
   gs: readonly Group[],
   ev: readonly Evidence[],
   hs: readonly HookNote[],
   at: number,
   answer: string,
 ): Story => {
+  const mine = own.filter(c => c.agent === undefined)
   const of = (k: Evidence['kind']) => ev.filter(x => x.kind === k).map(x => withWhy(x, gs))
   // 문서(.md 등) 수정은 검증할 대상이 아니므로 「바꾼 뒤 검증 안 함」에서 뺀다
   const kinds = mine.map(c => (c.phase === 'change' && c.isDoc === true ? 'doc' : c.phase))
@@ -305,7 +307,7 @@ const buildStory = (
     guides: of('guide'),
     // 막음 → 물음 → 고침 → 덧붙인 지시 → 불러온 규칙 순으로 6개까지
     hooks: [...hs].sort((a, b) => HOOK_ORDER.indexOf(a.act) - HOOK_ORDER.indexOf(b.act)).slice(0, 6),
-    basis: basisOf(ev, mine, gs, answer),
+    basis: basisOf(ev, own, gs, answer),
     sources,
     explored: sources.join(', '),
     ...(t.ms !== undefined ? { ms: t.ms } : {}),
@@ -832,6 +834,20 @@ async function drawPane($: RenderDollar, e: PaneInput, withLinks: boolean) {
     </Text>
   )
 
+  // 카드 머리(작업 중 · 끝난 카드 같은 꼴): 굵은 제목(요약 제목, 없으면 요청 첫 문장) + 상태. 좁으면 제목만 잘린다
+  const HeadRow = (name: string, status: string) => (
+    <Box flexDirection="row">
+      <Box flexShrink={1}>
+        <Text bold wrap="truncate-end" maxLines={1}>
+          {multi ? `${t.id}번 · ${name}` : name}
+        </Text>
+      </Box>
+      <Box flexShrink={0}>
+        <Text dimColor>{`  ${status}`}</Text>
+      </Box>
+    </Box>
+  )
+
   let head: JSX.Element
   const asks = (t.asks ?? []).slice(-2)
   if (isRunning) {
@@ -839,6 +855,7 @@ async function drawPane($: RenderDollar, e: PaneInput, withLinks: boolean) {
     const outer = taskNotes.filter(h => h.group === 0).slice(-3)
     used +=
       2 + // 카드 테두리
+      1 + // 제목(늦게 온 요약 제목도 다시 그릴 때 바로 보임)
       linesOf(`지금 ${nowText}`, showIcon ? cols : cardW) + // 칩이 있으면 「지금」 은 칩 아래(카드 밖), 없으면 카드 안
       3 +
       asks.reduce((n, a) => n + linesOf(`추가 요청 ${a}`, cardW), 0) +
@@ -847,6 +864,7 @@ async function drawPane($: RenderDollar, e: PaneInput, withLinks: boolean) {
     head = Card(
       'warning',
       <Box flexDirection="column">
+        {HeadRow(t.title ?? (firstSentence(t.request) || '(이어서 한 작업)'), '작업 중')}
         {!showIcon && Row('지금', nowText, { bold: true })}
         {asks.map(a => Row('추가 요청', firstSentence(a)))}
         {/* 추가 요청 아래 흐린 가로줄 — 아래 ⚑ 알림 · 진행 줄과 갈려 보이게 */}
@@ -895,16 +913,7 @@ async function drawPane($: RenderDollar, e: PaneInput, withLinks: boolean) {
     head = Card(
       story.status === 'answer' ? 'success' : 'error',
       <Box flexDirection="column">
-        <Box flexDirection="row">
-          <Box flexShrink={1}>
-            <Text bold wrap="truncate-end" maxLines={1}>
-              {multi ? `${t.id}번 · ${name}` : name}
-            </Text>
-          </Box>
-          <Box flexShrink={0}>
-            <Text dimColor>{`  ${DONE_LABEL[story.status]}${story.ms !== undefined ? `, ${duration(story.ms)}` : ''}`}</Text>
-          </Box>
-        </Box>
+        {HeadRow(name, `${DONE_LABEL[story.status]}${story.ms !== undefined ? `, ${duration(story.ms)}` : ''}`)}
         {dimLines.map(x => (
           <Text dimColor wrap="truncate-end" maxLines={1}>
             {x}
@@ -984,7 +993,7 @@ async function drawPane($: RenderDollar, e: PaneInput, withLinks: boolean) {
   }
   // 아래 「판단 근거」 칸(작업 중에만 — 끝나면 카드에 있음): 외부 · 커밋 · 읽은 파일을 5줄까지 한 줄씩.
   // 지침 · 스킬은 흐름에서 그 단계 바로 아래에 보인다.
-  const basisNow = isRunning ? basisOf(ev, mine, gs) : []
+  const basisNow = isRunning ? basisOf(ev, all.filter(c => c.task === t.id), gs) : []
   const basisRows = basisNow.length > 0 ? 2 + basisNow.length : 0 // 위 여백 + 칩 + 한 줄씩
   const pending = isRunning && step ? Math.max(0, step.m - step.n) : 0
   const room = rows - used - 2 - (pending > 0 ? 1 : 0)
@@ -1384,11 +1393,11 @@ export const register: Register = (on, options) => {
     })
     await update($, tasks, list => list.map(x => (x.id === last.id ? finish(x) : x)))
     const t = finish(last)
-    const mine = (await read($, calls)).filter(c => c.task === t.id && c.agent === undefined)
-    if (mine.length > 0) {
+    const own = (await read($, calls)).filter(c => c.task === t.id)
+    if (own.some(c => c.agent === undefined)) {
       let story = buildStory(
         t,
-        mine,
+        own,
         (await read($, groups)).filter(g => g.task === t.id),
         (await read($, evidence)).filter(x => x.task === t.id),
         (await read($, notes)).filter(h => h.task === t.id),
@@ -1551,6 +1560,23 @@ export const register: Register = (on, options) => {
         : 0
     const target = targetOf(tool, args)
     const filePath = [args.file_path, args.notebook_path].find((v): v is string => typeof v === 'string' && v !== '')
+    // 셸로 읽은 파일(cat · sed -n · Get-Content …)도 근거 후보, 셸로 쓴 파일(> · Out-File …)은 고친 파일처럼 뺌.
+    // 상대 경로는 이 루프(도우미면 도우미)의 작업 폴더, ~ 는 집 폴더 기준
+    let shell: { reads: string[]; writes: string[] } = { reads: [], writes: [] }
+    if (tool === 'Bash' || tool === 'PowerShell') {
+      let cwd: string | undefined
+      let home: string | undefined
+      try {
+        home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+        cwd = await $.session.cwd()
+      } catch {
+        // 모르면 적힌 경로 그대로(링크 없음)
+      }
+      shell = shellFiles(String(args.command ?? ''), cwd, {
+        ...(home !== undefined ? { home } : {}),
+        powershell: tool === 'PowerShell',
+      })
+    }
     const call: Call = {
       id: e.tool_use_id,
       tool,
@@ -1560,6 +1586,8 @@ export const register: Register = (on, options) => {
       phase: phaseOf(tool, args),
       ...(/\.(md|txt)$/i.test(String(args.file_path ?? '')) ? { isDoc: true } : {}),
       ...(filePath !== undefined ? { path: filePath } : {}),
+      ...(shell.reads.length > 0 ? { reads: shell.reads } : {}),
+      ...(shell.writes.length > 0 ? { writes: shell.writes } : {}),
       task,
       group,
       status: 'running',

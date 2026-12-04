@@ -18,6 +18,7 @@ import {
   hostLevel,
   hostWarning,
   resourceNote,
+  shellFiles,
   isEnglish,
   labelOf,
   parseHost,
@@ -48,6 +49,9 @@ const PANE = {
 // 화면에 보이는 글: 시험 키트는 링크 주소까지 글로 합쳐 세므로, 자식 글만 모은다(링크는 이름만)
 const shown = (n: unknown): string =>
   typeof n === 'string' ? n : ((n as { children?: unknown[] } | undefined)?.children ?? []).map(shown).join('')
+// 셸 명령이 읽은 파일만
+const reads = (command: string, cwd?: string, o: { home?: string; powershell?: boolean } = {}) =>
+  shellFiles(command, cwd, o).reads
 
 describe('한국어 동작 이름과 단계', () => {
   test('도구마다 한국어 이름 · 단계', async () => {
@@ -302,7 +306,98 @@ describe('한국어 동작 이름과 단계', () => {
     )
   })
 
-  test('근거로 칠 파일: 최종 답에 이름이 나온 것 먼저, 그다음 최근에 읽은 것 · 고친 파일 · 임시 결과 · 스킬 문서 · 지침 · 그림 · 도우미가 읽은 것은 뺀다', async () => {
+  test('셸로 읽은 파일: cat · head · tail · less · sed -n · Get-Content 의 파일 인자(파이프 · && · ; 로 나눔, cd 는 따라감) — 검색 · 고치기 · 쓰기 · 꾸러미는 뺀다', async () => {
+    const u = 'C:\\u\\proj'
+    expect(reads('cat a.txt b.txt', '/r')).toEqual(['/r/a.txt', '/r/b.txt'])
+    expect(reads('head -n 20 /r/x.ts | grep foo && tail -5 C:\\u\\log.txt', '/r')).toEqual(['/r/x.ts', 'C:\\u\\log.txt'])
+    expect(reads("sed -n '10,20p;30p' src/a.ts; less ../README.md", u)).toEqual(['C:/u/proj/src/a.ts', 'C:/u/README.md'])
+    expect(
+      reads('Get-Content -Path "C:\\u\\a b.txt" -TotalCount 5; get-content C:/u/c.txt -Raw | Select-Object -First 3', u),
+    ).toEqual(['C:\\u\\a b.txt', 'C:/u/c.txt'])
+    expect(reads('cd C:/u/repo && cat hooks/x.ts', u)).toEqual(['C:/u/repo/hooks/x.ts'])
+    // Git Bash 꼴(/c/…)은 작업 폴더가 드라이브 경로일 때 C:/… 로
+    expect(reads('cat /c/u/a.txt', u)).toEqual(['C:/u/a.txt'])
+    // 검색 · 고치기(sed -i) · -n 없는 sed · 꾸러미 · 변수 · 표준 입력 · 쓰기 대상은 읽은 파일이 아니다
+    expect(
+      reads("grep -rn x src/a.ts && rg y b.ts && find . -name c.ts && sed -i -n 's/a/b/p' d.ts && sed 's/a/b/' e.ts", u),
+    ).toEqual([])
+    expect(reads('cat *.md $HOME/x - /dev/null 2>/dev/null > out.txt', u)).toEqual([])
+    // 여기 문서(heredoc) 본문은 명령이 아니다
+    expect(reads("cat <<'EOF' > f.txt\ncat secret.txt\nEOF", u)).toEqual([])
+    // 작업 폴더를 모르면 상대 경로 그대로(링크는 붙지 않음)
+    expect(reads('cat a.txt')).toEqual(['a.txt'])
+    expect(reads("sed --quiet '1p' q.ts", u)).toEqual(['C:/u/proj/q.ts'])
+  })
+
+  test('PowerShell 조각: 값 매개변수의 값 · 스크립트 블록 · 괄호 안 명령의 낱말은 파일이 아니다, 쉼표는 나눈다', async () => {
+    const u = 'C:\\u\\proj'
+    expect(reads('if (Test-Path $f) { "a"; Get-Content cfg.json -ErrorAction SilentlyContinue } else { "없음" }', u)).toEqual([
+      'C:/u/proj/cfg.json',
+    ])
+    expect(reads('Get-Content (Join-Path $d "a.txt")', u)).toEqual([])
+    expect(reads('foreach($d in $list){ "== $d"; Get-Content "$d.log" }', u)).toEqual([])
+    // 값 없는 스위치(-Raw · -Force …)는 다음 낱말을 건너뛰지 않는다. -이름:값 은 한 낱말
+    expect(reads('Get-Content -Raw x.txt; Get-Content -Encoding UTF8 -Force y.txt -ErrorAction:Stop', u)).toEqual([
+      'C:/u/proj/x.txt',
+      'C:/u/proj/y.txt',
+    ])
+    // PowerShell 의 cat 은 Get-Content 별칭
+    expect(reads('cat z.txt -ErrorAction SilentlyContinue', u, { powershell: true })).toEqual(['C:/u/proj/z.txt'])
+    expect(reads('Get-Content a.txt,b.txt; Get-Content -Path c.txt, d.txt', u)).toEqual(
+      ['a.txt', 'b.txt', 'c.txt', 'd.txt'].map(f => `C:/u/proj/${f}`),
+    )
+  })
+
+  test('cd 갈래: Set-Location · Push-Location · sl · pushd · chdir 도 따라가고, 어디인지 모르게 되면(변수 · 글롭 · 인자 없음 · cd -) 상대 경로는 버린다', async () => {
+    const u = 'C:\\u\\proj'
+    for (const cd of ['Set-Location', 'Push-Location', 'sl', 'pushd', 'chdir', 'Set-Location -Path', 'Push-Location -LiteralPath', 'Push-Location -StackName s'])
+      expect(`${cd}: ${reads(`${cd} sub; Get-Content a.txt`, u)}`).toBe(`${cd}: C:/u/proj/sub/a.txt`)
+    expect(reads('D="/x/scratchpad/y"; cd "$D" && sed -n 1,9p a.js', u)).toEqual([])
+    for (const cd of ['cd', 'cd -', 'cd src/*', 'cd `pwd`/x'])
+      expect(`${cd}: ${reads(`${cd} && cat a.txt`, u)}`).toBe(`${cd}: `)
+    // 모르는 동안에도 절대 경로는 그대로, 절대 경로로 cd 하면 다시 안다
+    expect(reads('cd $D; cat C:/u/abs.txt; cat rel.txt; cd sub; cat rel2.txt; cd C:/u/b; cat c.txt', u)).toEqual([
+      'C:/u/abs.txt',
+      'C:/u/b/c.txt',
+    ])
+  })
+
+  test('~ 는 집 폴더로 풀어 고친 파일과 같은 파일로 본다(집 폴더를 모르면 그대로)', async () => {
+    const u = 'C:\\u\\proj'
+    expect(reads('sed -n 1,40p ~/.claude/m/a.ts', u, { home: 'C:\\u' })).toEqual(['C:/u/.claude/m/a.ts'])
+    expect(reads('cd ~ && cat .bashrc', u, { home: 'C:\\u' })).toEqual(['C:/u/.bashrc'])
+    expect(reads('cat ~/a.ts', u)).toEqual(['~/a.ts'])
+    const files = filesRead([
+      { tool: 'Edit', path: 'C:\\u\\.claude\\m\\a.ts' },
+      { tool: 'Bash', reads: reads('sed -n 1,40p ~/.claude/m/a.ts', u, { home: 'C:\\u' }) },
+    ])
+    expect(files).toEqual([])
+  })
+
+  test('셸로 쓴 파일(> · >> · tee · Out-File · Set-Content)은 「쓴 파일」 — 고친 파일처럼 근거에서 뺀다', async () => {
+    const u = 'C:\\u\\proj'
+    const f = shellFiles('npm test > out.log; tail -20 out.log', u)
+    expect(f).toEqual({ reads: ['C:/u/proj/out.log'], writes: ['C:/u/proj/out.log'] })
+    expect(filesRead([{ tool: 'Bash', ...f }])).toEqual([])
+    expect(
+      shellFiles(
+        'a >> b.log 2>/dev/null; x | tee -a c.log; "x" | Out-File -FilePath d.txt -Encoding utf8; Set-Content -Path e.txt -Value 1; Set-Content f.txt "hi"; y 2>g.err',
+        u,
+      ).writes,
+    ).toEqual(['b.log', 'c.log', 'd.txt', 'e.txt', 'f.txt', 'g.err'].map(x => `C:/u/proj/${x}`))
+  })
+
+  test('같은 파일 열쇠: 드라이브 경로는 대소문자가 달라도 같은 파일', async () => {
+    const files = filesRead([
+      { tool: 'Read', path: 'C:\\R\\A.ts' },
+      { tool: 'Read', path: 'c:/r/a.ts' },
+      { tool: 'Edit', path: 'C:/R/E.ts' },
+      { tool: 'Read', path: 'c:\\r\\e.ts' },
+    ])
+    expect(files.map(x => x.text)).toEqual(['a.ts'])
+  })
+
+  test('근거로 칠 파일: 최종 답에 이름이 나온 것 먼저, 그다음 최근에 읽은 것(Read · 셸 · 도우미 모두, 본 흐름 먼저 · 도우미는 뒤, 같은 파일은 하나) · 고친 파일 · 임시 결과 · 스킬 문서 · 지침 · 그림은 뺀다', async () => {
     const read = (path: string, agent?: string) =>
       ({ tool: 'Read', path, ...(agent !== undefined ? { agent } : {}) }) as const
     const files = filesRead(
@@ -322,11 +417,18 @@ describe('한국어 동작 이름과 단계', () => {
         read('/r/e.ts'),
         read('/r/src/index.ts'),
         read('/r/lib/index.ts'),
+        // 도우미가 셸로 읽은 것(임시 폴더는 뺌) · 본 흐름이 같은 파일을 다른 꼴의 경로로 다시 읽음 → 하나
+        { tool: 'Bash', reads: ['C:/r/s.ts', 'C:/r/Temp/t.log'], agent: 'a1' },
+        read('C:\\r\\s.ts'),
+        // 도우미가 고친 파일도 「이번 작업에서 고친 파일」
+        { tool: 'Edit', path: '/r/h.ts', agent: 'a1' },
+        read('/r/h.ts'),
       ],
       'b.ts 의 기본값이 원인입니다',
     )
-    expect(files.map(f => f.text)).toEqual(['b.ts', 'lib/index.ts', 'src/index.ts', 'c.md', 'a.ts'])
+    expect(files.map(f => f.text)).toEqual(['b.ts', 's.ts', 'lib/index.ts', 'src/index.ts', 'c.md', 'a.ts', 'z.ts'])
     expect(files[0]).toEqual({ kind: 'file', text: 'b.ts', href: '/r/b.ts' })
+    expect(files[1]?.href).toBe('C:\\r\\s.ts')
   })
 
   test('판단 근거는 종류마다 돌아가며 하나씩 골라 5줄까지(외부 → 커밋 → 파일 순으로 묶어 보임)', async () => {
@@ -356,6 +458,41 @@ describe('한국어 동작 이름과 단계', () => {
     expect(again).not.toContain('(중간)')
     expect(again.indexOf('첫 작업')).toBeLessThan(again.indexOf('둘째 작업'))
     expect(again.split('<!-- live-trace:').length).toBe(3)
+  })
+
+  test('기록 파일: 같은 「왜」 는 묶어서 한 번만 — 해시 · 주소 · 경로는 그대로, 절 나누기도 그대로', async () => {
+    const why = '[1/3] 요구 사항부터 봅니다'
+    const text = storyText({
+      task: 1,
+      at: 0,
+      request: '버튼 고쳐줘',
+      status: 'answer',
+      skills: [],
+      guides: [
+        { kind: 'guide', text: '디자인 우선순위', why, href: 'C:/u/m/a.md' },
+        { kind: 'guide', text: '스토리북 확인', why, href: 'C:/u/m/b.md' },
+      ],
+      basis: [
+        { kind: 'external', text: '지라 ABC-1', why, href: 'https://jira.example.com/browse/ABC-1' },
+        { kind: 'commit', text: 'a1b2c3d4 radius 통일', why: '[2/3] 변경 이력을 봅니다' },
+        { kind: 'external', text: '위키 123', why, href: 'https://wiki.example.com/123' },
+        { kind: 'file', text: 'Button.tsx', href: 'C:/u/repo/Button.tsx' },
+      ],
+      hooks: [],
+      steps: [],
+      checks: [],
+      unverified: false,
+      sources: [],
+      explored: '',
+    })
+    expect(text).toContain('- 따른 지침: 디자인 우선순위 <C:/u/m/a.md>, 스토리북 확인 <C:/u/m/b.md> (왜: [1/3] 요구 사항부터 봅니다)\n')
+    expect(text).toContain(
+      '- 근거: 지라 ABC-1 <https://jira.example.com/browse/ABC-1>, 위키 123 <https://wiki.example.com/123> (왜: [1/3] 요구 사항부터 봅니다); a1b2c3d4 radius 통일 (왜: [2/3] 변경 이력을 봅니다); Button.tsx <C:/u/repo/Button.tsx>\n',
+    )
+    // 지침 줄에 한 번 + 근거 줄에 한 번
+    expect(text.match(/요구 사항부터/g)).toHaveLength(2)
+    const twice = upsertLog(upsertLog('# 작업 기록\n', '1', text), '1', text)
+    expect(twice.split('<!-- live-trace:').length).toBe(2)
   })
 })
 
@@ -992,6 +1129,192 @@ test('작업 중 판단 근거는 자리가 모자라면(14줄 패널) 흐름에
   const small = await $.ui.mount({ ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows: 14 } }, surface: 'terminal' })
   expect(await small.findAll({ type: 'Text', text: /^소스 {2}/ })).toHaveLength(0)
   await small.unmount()
+})
+
+test('판단 근거 파일: 셸로 읽은 파일(cat · Get-Content …)과 도우미가 읽은 파일도 — 같은 파일은 하나로, 검색은 빼고, 끝난 카드 · 기록에도', async ($, on) => {
+  engine(on, { env: { USERPROFILE: 'C:\\u' } })
+  on('session.cwd', () => ({ value: 'C:\\u\\proj' }))
+  on('tool.call', () => ({ result: {}, text: '' }))
+  on('agent.spawn', () => ({ model: 'haiku', agentId: 'a1' }))
+  const files = new Map<string, string>()
+  on('fs.read', (_, e) => {
+    const v = files.get(e.path)
+    if (v === undefined) throw new Error('ENOENT')
+    return { value: v }
+  })
+  on('fs.write', (_, e) => {
+    files.set(e.path, e.text)
+    return { value: undefined }
+  })
+  await $.session.start({ cwd: 'C:\\u\\proj', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: '근거 파일 봐줘', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'cat src/a.ts | head -5 && grep -rn x src/d.ts', description: '보기', tool_use_id: 'u1' } as never)
+  await $.agent.spawn({ tool_use_id: 'u2', subagentType: 'Explore', description: '코드 찾기', prompt: 'x' } as never)
+  await $.tool.call({ tool: 'Read', file_path: 'C:\\u\\proj\\lib\\b.ts', agentId: 'a1', tool_use_id: 'u3' } as never)
+  await $.tool.call({ tool: 'PowerShell', command: 'Get-Content docs\\c.md -TotalCount 5', agentId: 'a1', tool_use_id: 'u4' } as never)
+  // 셸로 읽은 a.ts 를 본 흐름이 Read 로 다시 읽음 → 한 줄
+  await $.tool.call({ tool: 'Read', file_path: 'C:\\u\\proj\\src\\a.ts', tool_use_id: 'u5' } as never)
+  const rows = /^(소스|문서) {2}/
+  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.findAll({ type: 'Text', text: rows })).map(shown)).toEqual(['문서  c.md', '소스  a.ts', '소스  b.ts'])
+  expect((await ui.find({ type: 'Link', text: 'c.md' }))?.props.href).toBe('file:///C:/u/proj/docs/c.md')
+  expect((await ui.find({ type: 'Link', text: 'b.ts' }))?.props.href).toBe('file:///C:/u/proj/lib/b.ts')
+  expect(await ui.find({ text: /d\.ts/ })).toBe(undefined)
+  await ui.unmount()
+
+  await $.turn.complete({ answer: 'b.ts 가 원인입니다', durationMs: 5_000, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  for (let k = 0; k < 5_000; k++) await Promise.resolve()
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.findAll({ type: 'Text', text: rows })).map(shown)).toEqual(['문서  c.md', '소스  b.ts', '소스  a.ts'])
+  await ui.unmount()
+  const log = [...files.values()].join('')
+  expect(log).toContain('c.md <C:/u/proj/docs/c.md>')
+  expect(log).toContain('b.ts <C:\\u\\proj\\lib\\b.ts>')
+  expect(log).toContain('a.ts <C:\\u\\proj\\src\\a.ts>')
+  expect(log).not.toContain('d.ts')
+})
+
+test('도우미가 나중에 많이 읽어도 본 흐름이 읽은 파일이 근거 칸에 남는다(본 흐름 먼저, 도우미는 뒤)', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {}, text: '' }))
+  on('agent.spawn', () => ({ model: 'haiku', agentId: 'a1' }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: '버튼 봐줘', turnId: 't1' })
+  await $.tool.call({ tool: 'Read', file_path: '/repo/Button.tsx', tool_use_id: 'u1' } as never)
+  await $.tool.call({ tool: 'Read', file_path: '/repo/spec.md', tool_use_id: 'u2' } as never)
+  await $.agent.spawn({ tool_use_id: 'u3', subagentType: 'Explore', description: '코드 찾기', prompt: 'x' } as never)
+  for (let i = 0; i < 8; i++)
+    await $.tool.call({ tool: 'Read', file_path: `/repo/h${i}.ts`, agentId: 'a1', tool_use_id: `h${i}` } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.findAll({ type: 'Text', text: /^(소스|문서) {2}/ })).map(shown)).toEqual([
+    '문서  spec.md',
+    '소스  Button.tsx',
+    '소스  h7.ts',
+    '소스  h6.ts',
+    '소스  h5.ts',
+  ])
+  await ui.unmount()
+})
+
+test('셸 근거 연결: PowerShell 의 cat 은 Get-Content · ~ 는 집 폴더(고친 파일과 같음) · 셸로 쓴 파일은 근거 아님', async ($, on) => {
+  engine(on, { env: { USERPROFILE: 'C:\\u' } })
+  on('session.cwd', () => ({ value: 'C:\\u\\proj' }))
+  on('tool.call', () => ({ result: {}, text: '' }))
+  await $.session.start({ cwd: 'C:\\u\\proj', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: '설정 봐줘', turnId: 't1' })
+  await $.tool.call({ tool: 'PowerShell', command: 'cat cfg.json -ErrorAction SilentlyContinue', tool_use_id: 'u1' } as never)
+  await $.tool.call({ tool: 'Edit', file_path: 'C:\\u\\.claude\\m\\a.ts', old_string: 'a', new_string: 'b', tool_use_id: 'u2' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'sed -n 1,40p ~/.claude/m/a.ts', description: '보기', tool_use_id: 'u3' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'npm test > out.log; tail -20 out.log', description: '테스트', tool_use_id: 'u4' } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.findAll({ type: 'Text', text: /^(소스|문서|설정) {2}/ })).map(shown)).toEqual(['설정  cfg.json'])
+  expect((await ui.find({ type: 'Link', text: 'cfg.json' }))?.props.href).toBe('file:///C:/u/proj/cfg.json')
+  await ui.unmount()
+})
+
+test('도우미가 고치고 실패해도 진행률 · 흐름 · 검증 · 「바꾼 뒤 검증 안 함」은 본 흐름 것만 — 도우미 동작만 있는 작업은 작업 설명을 만들지 않는다', async ($, on) => {
+  engine(on, { env: { USERPROFILE: 'C:\\u' } })
+  const files = new Map<string, string>()
+  on('fs.read', (_, e) => {
+    const v = files.get(e.path)
+    if (v === undefined) throw new Error('ENOENT')
+    return { value: v }
+  })
+  on('fs.write', (_, e) => {
+    files.set(e.path, e.text)
+    return { value: undefined }
+  })
+  on('tool.call', (_, e) =>
+    String((e as { command?: string }).command).startsWith('npm test')
+      ? { result: {}, text: '', isError: true }
+      : { result: {}, text: '' },
+  )
+  let n = 0
+  on('agent.spawn', () => ({ model: 'haiku', agentId: `a${++n}` }))
+  await $.session.start({ cwd: 'C:\\u\\proj', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: '버튼 고쳐줘', turnId: 't1' })
+  // 본 흐름: 고친 뒤 검증
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/Button.tsx', old_string: 'a', new_string: 'b', tool_use_id: 'u1' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'npx tsc -p .', description: '타입 검사', tool_use_id: 'u2' } as never)
+  // 그 뒤 도우미: 고침 · 실패한 테스트 · 또 고침(검증 없이)
+  await $.agent.spawn({ tool_use_id: 'u3', subagentType: 'Explore', description: '더 찾기', prompt: 'x' } as never)
+  const edit = (path: string, id: string, agentId: string) =>
+    $.tool.call({ tool: 'Edit', file_path: path, old_string: 'a', new_string: 'b', agentId, tool_use_id: id } as never)
+  await edit('/repo/x.ts', 'u4', 'a1')
+  await $.tool.call({ tool: 'Bash', command: 'npm test', description: '테스트', agentId: 'a1', tool_use_id: 'u5' } as never)
+  await edit('/repo/y.ts', 'u6', 'a1')
+
+  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /^동작 / }))?.text).toMatch(/^동작 2번 · \d+초$/)
+  expect((await ui.find({ type: 'Text', text: /^ ▸\S+ \d+ $/ }))?.text).toBe(' ▸검증 1 ')
+  expect((await ui.find({ type: 'Text', text: /^ 변경/ }))?.text).toBe(' 변경 1  ')
+  expect((await ui.find({ type: 'Text', text: /^지금까지 / }))?.text).toBe('지금까지 1곳 고침, 검사 1번')
+  await ui.unmount()
+
+  await $.turn.complete({ answer: '고쳤습니다', durationMs: 5_000, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /타입 검사/ }))?.text).toBe('✓ 타입 검사 통과')
+  expect(await ui.find({ type: 'Text', text: /검증하지 않았습니다|테스트|실패/ })).toBe(undefined)
+  expect((await ui.find({ type: 'Text', text: /곳 고침$/ }))?.text).toBe('1곳 고침')
+  await ui.unmount()
+  const r = await $.command.run({ command: 'trace', args: '설명' } as never)
+  expect(r.text).toContain('- 검증: 타입 검사 통과')
+
+  // 도우미만 일한 작업: 작업 설명 · 기록 절을 만들지 않는다
+  await $.turn.start({ text: '이어서 더 찾아줘', turnId: 't2' })
+  await $.agent.spawn({ tool_use_id: 'u7', subagentType: 'Explore', description: '더 찾기', prompt: 'x' } as never)
+  await edit('/repo/z.ts', 'u8', 'a2')
+  await $.turn.complete({ answer: '찾았습니다', durationMs: 1_000, isAborted: false, turnId: 't2', reason: 'answer' } as never)
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /도구 없이/ }))?.text).toBe('2번 작업은 도구 없이 바로 답했습니다.')
+  await ui.unmount()
+  expect([...files.values()].join('').match(/<!-- live-trace:/g)).toHaveLength(1)
+})
+
+test('진행 중 카드에도 요약 제목: 오기 전엔 요청 첫 문장, 오면 바뀜 — 굵은 한 줄 + 자르지 않는 상태', async ($, on) => {
+  engine(on)
+  const usage = { input_tokens: 0, output_tokens: 0 }
+  const answers: ((t: string) => void)[] = []
+  on('model.complete', () => new Promise(r => answers.push(t => r({ value: { isAnswered: true, text: t, usage } } as never))))
+  on('tool.call', () => ({ result: {}, text: '' }))
+  const spin = async () => {
+    for (let k = 0; k < 5_000; k++) await Promise.resolve()
+  }
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: '버튼 모서리가 이상합니다. 원인 찾아 주세요.', turnId: 't1' })
+  await spin()
+  await $.tool.call({ tool: 'Read', file_path: '/repo/a.ts', tool_use_id: 'u1' } as never)
+  const head = async (name: string) => {
+    for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+      for (const bodyColumns of [52, 30]) {
+        const ui = await $.ui.mount({ ...PANE, surface, props: { ...PANE.props, bodyColumns } })
+        const title = await ui.find({ type: 'Text', text: name })
+        expect(`${surface} ${bodyColumns}: ${title?.props.bold} ${title?.props.maxLines}`).toBe(`${surface} ${bodyColumns}: true 1`)
+        expect((await ui.find({ type: 'Text', text: /^ {2}작업 중$/ }))?.props.dimColor).toBe(true)
+        await ui.unmount()
+      }
+    }
+  }
+  await head('버튼 모서리가 이상합니다.')
+  answers[0]?.('버튼 모서리 원인 찾기')
+  await spin()
+  await head('버튼 모서리 원인 찾기')
+})
+
+test('작업 중 줄 예산: 카드 제목 한 줄까지 세어 근거 칸을 연다', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {}, text: '' }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: '파일 다섯 개 봐줘', turnId: 't1' })
+  for (let i = 1; i <= 5; i++) await $.tool.call({ tool: 'Read', file_path: `/repo/f${i}.ts`, tool_use_id: `u${i}` } as never)
+  // 근거 칸이 열리는 가장 작은 패널
+  let min = 0
+  for (let rows = 10; rows <= 40 && min === 0; rows++) {
+    const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows: rows } }, surface: 'terminal' })
+    if ((await ui.findAll({ type: 'Text', text: /^소스 {2}/ })).length > 0) min = rows
+    await ui.unmount()
+  }
+  expect(min).toBe(25)
 })
 
 test('작업이 끝나는 바로 그 순간 제목이 와도 목록 · 기록에서 제목을 잃지 않는다', async ($, on) => {

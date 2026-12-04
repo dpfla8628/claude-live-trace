@@ -19,6 +19,10 @@ export type Call = {
   isDoc?: boolean
   /** 읽거나 고친 파일의 전체 경로(근거 파일 고르기 · 링크) */
   path?: string
+  /** 셸(cat · head · tail · less · sed -n · Get-Content)로 읽은 파일: 작업 폴더 기준 전체 경로(모르면 적힌 그대로) */
+  reads?: string[]
+  /** 셸(> · >> · tee · Out-File · Set-Content)로 쓴 파일: 고친 파일처럼 근거에서 뺀다 */
+  writes?: string[]
   status: CallStatus
   startedAt: number
   ms?: number

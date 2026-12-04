@@ -557,23 +557,181 @@ export const linkOf = (p: string | undefined): string | undefined => {
 }
 
 // 근거로 안 치는 파일: 도구 결과 · 임시 폴더, 지침 · 스킬 문서(따른 지침 칸에 나옴), 그림
-const SCRATCH = /[\\/](tool-results|Temp|tmp|scratchpad)[\\/]/i
+/**
+ * 셸 명령을 따옴표를 지키며 낱말로 자르고, | · & · ; · 줄바꿈 · { } ( ) 에서 명령을 나눈다
+ * (PowerShell 블록 · 괄호 안은 따로 명령 — `else` · `"없음"` 은 명령 이름 자리라 읽기가 아님). 여기 문서(<<EOF) 본문은 명령이 아니므로 그 줄까지만
+ * ponytail: Bash 중괄호 펼치기(a.{ts,js})도 쪼개져 놓치거나 폴더 이름이 잡힐 수 있음 — 드묾
+ */
+const shellCommands = (command: string): string[][] => {
+  const here = command.indexOf('<<')
+  const nl = here < 0 ? -1 : command.indexOf('\n', here)
+  let cur: string[] = []
+  const out = [cur]
+  let word: string | undefined
+  let quote = ''
+  const end = () => {
+    if (word !== undefined) cur.push(word)
+    word = undefined
+  }
+  for (const ch of nl < 0 ? command : command.slice(0, nl)) {
+    if (quote !== '') {
+      if (ch === quote) quote = ''
+      else word = (word ?? '') + ch
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+      word = word ?? ''
+    } else if (/[|&;\n{}()]/.test(ch)) {
+      end()
+      if (cur.length > 0) out.push((cur = []))
+    } else if (/\s/.test(ch)) end()
+    else word = (word ?? '') + ch
+  }
+  end()
+  return out.filter(c => c.length > 0)
+}
+// PowerShell 매개변수 가운데 값을 받지 않는 스위치 — 이 밖의 -이름 은 다음 낱말이 값(-ErrorAction SilentlyContinue …)
+const PS_SWITCH = /^-(raw|wait|force|asbytestream|append|noclobber|nonewline|passthru|verbose|debug)$/i
+/** PowerShell 명령의 경로: -Path · -LiteralPath · -FilePath 값과 위치 인자(a.txt,b.txt 는 둘). first 면 위치 인자는 첫 하나만(Set-Content 경로 값) */
+const psPaths = (args: readonly string[], first = false): string[] => {
+  const out: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? ''
+    if (/^-(path|literalpath|filepath)$/i.test(a)) out.push(...(args[++i] ?? '').split(','))
+    else if (/^-\w+$/.test(a)) i += PS_SWITCH.test(a) ? 0 : 1
+    else if (!a.startsWith('-') && !(first && out.length > 0)) out.push(...a.split(','))
+  }
+  return out.filter(p => p !== '')
+}
+/** 쓰기 명령의 파일 인자: tee · Out-File · Set-Content · Add-Content (넘겨 쓰기 > · >> 는 shellFiles 에서) */
+const written = (name: string, args: readonly string[]): string[] =>
+  name === 'tee'
+    ? args.filter(a => !a.startsWith('-'))
+    : ['out-file', 'set-content', 'add-content'].includes(name)
+      ? psPaths(args, true)
+      : []
+/** 읽기 명령의 파일 인자: cat · head · tail · less · sed -n(고치기 -i 는 아님) · Get-Content */
+const fileArgs = (name: string, args: readonly string[]): string[] => {
+  if (name === 'get-content') return psPaths(args)
+  if (['cat', 'head', 'tail', 'less'].includes(name)) return args.filter(a => !/^[-+]/.test(a) && !/^\d+$/.test(a))
+  const files: string[] = []
+  if (name === 'sed') {
+    let quiet = false
+    let script = false
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i] ?? ''
+      if (/^--(quiet|silent)$/.test(a)) quiet = true
+      else if (/^-[a-zA-Z]+$/.test(a)) {
+        if (a.includes('i')) return []
+        if (a.includes('n')) quiet = true
+        if (/[ef]/.test(a)) {
+          script = true
+          i++
+        }
+      } else if (a.startsWith('-')) continue
+      else if (!script) script = true
+      else files.push(a)
+    }
+    return quiet ? files : []
+  }
+  return files
+}
+/** 셸 인자 경로를 작업 폴더 기준 전체 경로로(모르면 그대로). ~ 는 집 폴더, Git Bash 꼴 /c/… 는 드라이브 작업 폴더일 때 C:/… */
+const resolvePath = (p: string, dir?: string, home?: string): string => {
+  if (home !== undefined && /^~(?=[\\/]|$)/.test(p)) return `${home}${p.slice(1)}`.replace(/\\/g, '/')
+  if (dir !== undefined && /^[A-Za-z]:/.test(dir) && /^\/[a-zA-Z]\//.test(p)) return `${p.charAt(1).toUpperCase()}:${p.slice(2)}`
+  if (dir === undefined || /^([A-Za-z]:)?[\\/]|^~/.test(p)) return p
+  const out: string[] = []
+  for (const x of `${dir}/${p}`.replace(/\\/g, '/').split('/')) {
+    if (x === '..' && out.length > 1) out.pop()
+    else if (x !== '.' && !(x === '' && out.length > 0)) out.push(x)
+  }
+  return out.join('/')
+}
+const CD = ['cd', 'chdir', 'pushd', 'set-location', 'sl', 'push-location']
+const ABS = /^([A-Za-z]:)?[\\/]|^~/
+const ODD = /[*?$`]/ // 꾸러미 · 변수 · 명령 치환: 무엇인지 모름
+/**
+ * 셸 명령(Bash · PowerShell)으로 읽은 파일 · 쓴 파일. 파이프 · && · ; · 블록으로 이은 명령도 하나씩 보고, cd 갈래는 따라간다.
+ * 검색(grep · rg · find)은 읽기가 아니다. 꾸러미(*) · 변수($) · 표준 입력(-) · /dev/null 은 뺀다.
+ * cd 인자가 변수 · 꾸러미이거나 없으면(cd -) 「폴더 모름」: 그동안 상대 경로는 버리고 절대 경로만(임시 폴더 거르기를 비껴가지 않게).
+ * ponytail: 셸 문법을 다 풀지 않음(백슬래시 이스케이프 · xargs · 별칭 gc · type 은 못 봄) — 파일이 있는지도 보지 않음
+ */
+export const shellFiles = (
+  command: string,
+  cwd?: string,
+  o: { home?: string; powershell?: boolean } = {},
+): { reads: string[]; writes: string[] } => {
+  let dir = cwd
+  let lost = false
+  const reads: string[] = []
+  const writes: string[] = []
+  const add = (to: string[], p: string) => {
+    if (p !== '' && p !== '/dev/null' && !ODD.test(p) && !(lost && !ABS.test(p))) to.push(resolvePath(p, dir, o.home))
+  }
+  for (const words of shellCommands(command)) {
+    const args: string[] = []
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i] ?? ''
+      // 넘겨 쓰기 · 받기(> f · >> f · 2>f · < f · <<EOF): 인자가 아니다. > · >> 의 대상은 쓴 파일
+      const r = /^\d*(<<?|>>?)(.*)$/.exec(w)
+      if (r === null) {
+        if (i > 0) args.push(w)
+        continue
+      }
+      const target = r[2] !== '' ? r[2] : words[++i]
+      if (r[1]?.startsWith('>') && target !== undefined) add(writes, target)
+    }
+    const name = base(words[0] ?? '').toLowerCase()
+    if (CD.includes(name)) {
+      // -Path · -LiteralPath 값이나 첫 위치 인자(다른 매개변수 값은 건너뜀). cd - 는 없음 → 모름
+      const to = psPaths(args)[0]
+      if (to === undefined || ODD.test(to)) lost = true
+      else if (!lost || ABS.test(to)) {
+        dir = resolvePath(to, dir, o.home)
+        lost = false
+      }
+      continue
+    }
+    // PowerShell 의 cat 은 Get-Content 별칭
+    const cmd = o.powershell === true && name === 'cat' ? 'get-content' : name
+    for (const p of fileArgs(cmd, args)) add(reads, p)
+    for (const p of written(cmd, args)) add(writes, p)
+  }
+  return { reads, writes }
+}
+const SCRATCH =/[\\/](tool-results|Temp|tmp|scratchpad)[\\/]/i
 const NOT_BASIS = [...GUIDE_KINDS, '그림']
 const EDITS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']
+/** 같은 파일인지 견줄 열쇠: 빗금 하나로, 드라이브 경로는 대소문자 무시 */
+const pathKey = (p: string): string => {
+  const k = p.replace(/\\/g, '/')
+  return /^[A-Za-z]:/.test(k) ? k.toLowerCase() : k
+}
 /**
- * 근거로 칠 읽은 파일: 본 흐름(도우미 아님)의 Read 만, 이번에 고친 파일은 뺀다.
- * 최종 답에 이름이 나온 것 먼저, 그다음 최근에 읽은 것. 이름이 겹치면 「상위폴더/이름」.
- * ponytail: Read 도구만 셈 — cat · sed 로 읽은 것과 도우미가 읽은 것은 못 잡음
+ * 근거로 칠 읽은 파일: Read 도구와 셸 읽기(cat · sed -n …), 본 흐름과 도우미 모두. 이번에 고친 파일 · 셸로 쓴 파일은 뺀다.
+ * 같은 파일은 경로 꼴(빗금 · 대소문자)이 달라도 하나. 최종 답에 이름이 나온 것 먼저, 그다음 최근에 읽은 것 —
+ * 각각 본 흐름이 읽은 것 먼저, 도우미가 읽은 것은 뒤(도우미가 많이 읽어도 본 흐름 근거가 밀려나지 않게).
+ * 이름이 겹치면 「상위폴더/이름」.
  */
-export const filesRead = (calls: readonly Pick<Call, 'tool' | 'path' | 'agent'>[], answer = ''): Item[] => {
-  const edited = new Set(calls.filter(c => EDITS.includes(c.tool)).map(c => c.path))
+export const filesRead = (
+  calls: readonly Pick<Call, 'tool' | 'path' | 'agent' | 'reads' | 'writes'>[],
+  answer = '',
+): Item[] => {
+  const edited = new Set(
+    calls.flatMap(c => [...(EDITS.includes(c.tool) && c.path !== undefined ? [c.path] : []), ...(c.writes ?? [])]).map(pathKey),
+  )
+  const seen = new Set<string>()
   const recent: string[] = []
-  for (const c of [...calls].reverse()) {
-    const p = c.path
-    if (c.tool !== 'Read' || p === undefined || c.agent !== undefined || recent.includes(p) || edited.has(p)) continue
-    if (SCRATCH.test(p) || NOT_BASIS.includes(docKind(p))) continue
-    recent.push(p)
-  }
+  for (const helper of [false, true])
+    for (const c of [...calls].reverse()) {
+      if ((c.agent !== undefined) !== helper) continue
+      for (const p of c.tool === 'Read' ? (c.path !== undefined ? [c.path] : []) : (c.reads ?? [])) {
+        const k = pathKey(p)
+        if (seen.has(k) || edited.has(k) || SCRATCH.test(p) || NOT_BASIS.includes(docKind(p))) continue
+        seen.add(k)
+        recent.push(p)
+      }
+    }
   const said = (p: string) => answer !== '' && answer.includes(base(p))
   const paths = [...recent.filter(said), ...recent.filter(p => !said(p))]
   const name = (p: string) =>
@@ -596,9 +754,19 @@ export const pickBasis = <T>(groups: readonly (readonly T[])[], n: number): T[] 
   return groups.flatMap((g, i) => g.slice(0, take[i]))
 }
 
-/** 기록 파일용: 해시 · 경로 · 주소까지 남기고 이유를 괄호로 */
-const logItem = (i: Item): string =>
-  `${i.text}${i.href !== undefined ? ` <${i.href}>` : ''}${i.why !== undefined ? ` (왜: ${i.why})` : ''}`
+/** 기록 파일용: 해시 · 경로 · 주소까지 남기고, 같은 이유(왜)끼리 묶어 이유는 한 번만 — 「a <주소>, b (왜: …); c」 */
+const logItems = (items: readonly Item[]): string =>
+  items.length === 0
+    ? '없음'
+    : [...new Set(items.map(i => i.why))]
+        .map(why => {
+          const same = items
+            .filter(i => i.why === why)
+            .map(i => `${i.text}${i.href !== undefined ? ` <${i.href}>` : ''}`)
+            .join(', ')
+          return why === undefined ? same : `${same} (왜: ${why})`
+        })
+        .join('; ')
 
 /** 훅이 준 글의 첫 줄: 머리표 · 태그 줄은 건너뛰고, 「(cpu=39% …)」 같은 상태 숫자 괄호는 뗀다 */
 export const hookLine = (s: string): string => {
@@ -662,10 +830,10 @@ export const storyText = (s: Story): string =>
     `### ${hhmm(s.at)} ${s.where ? `[${s.where}] ` : ''}${s.title ?? (clip(s.request, 60) || '(이어서 한 작업)')}`,
     `- 상황: ${s.request || '(이어서 한 작업)'}`,
     ...(s.asks ?? []).map(a => `- 작업 중 추가 요청: ${a}`),
-    `- 쓴 스킬: ${or(s.skills.map(logItem))}`,
-    `- 따른 지침: ${or(s.guides.map(logItem))}`,
+    `- 쓴 스킬: ${logItems(s.skills)}`,
+    `- 따른 지침: ${logItems(s.guides)}`,
     ...(s.hooks.length > 0 ? [`- 훅 · 규칙: ${s.hooks.map(hookLabel).join('; ')}`] : []),
-    `- 근거: ${or(s.basis.map(logItem))}`,
+    `- 근거: ${logItems(s.basis)}`,
     `- 확인한 것: ${s.explored || '없음'}${s.ms !== undefined ? ` (걸린 시간 ${duration(s.ms)})` : ''}`,
     '- 한 일:',
     ...(s.steps.length === 0 ? ['  (기록 없음)'] : s.steps.map((t, i) => `  ${i + 1}. ${t}`)),
