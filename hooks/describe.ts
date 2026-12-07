@@ -797,9 +797,17 @@ const LOAD_REASON: Record<string, string> = {
 /** 불러온 규칙 문서: 「CLAUDE.md (프로젝트 · 세션 시작)」 */
 export const loadedText = (path: string, type: string, reason: string): string =>
   `${base(path)} (${[MEMORY_TYPE[type] ?? type, LOAD_REASON[reason] ?? reason].join(' · ')})`
-/** 「요청 때 지시를 덧붙임: 존댓말로 답할 것」 · 「막음: resource-guard: … (2번)」 */
-export const hookLabel = (h: Pick<HookNote, 'act' | 'text' | 'count'> & { at?: string }): string =>
-  `${h.at !== undefined ? `${h.at} 때 ` : ''}${HOOK_VERB[h.act]}: ${h.text}${h.count > 1 ? ` (${h.count}번)` : ''}`
+/** 불러온 규칙 문서의 파일 이름(글 맨 앞) — 누르면 여는 자리. 경로 없는 옛 기록은 없음 */
+export const loadedName = (h: Pick<HookNote, 'text' | 'path'>): string | undefined => {
+  const name = h.path !== undefined ? base(h.path) : '' // 경로는 규칙 문서 줄에만 있다
+  return name !== '' ? name : undefined // 글은 loadedText 가 이 이름으로 시작하게 만든다
+}
+/** 「요청 때 지시를 덧붙임: 존댓말로 답할 것」 · 「막음: resource-guard: … (2번)」. log 면 규칙 문서 이름 뒤에 근거 줄처럼 <경로> */
+export const hookLabel = (h: Pick<HookNote, 'act' | 'text' | 'count' | 'path'> & { at?: string }, log = false): string => {
+  const name = log ? loadedName(h) : undefined
+  const text = name !== undefined ? `${name} <${h.path}>${h.text.slice(name.length)}` : h.text
+  return `${h.at !== undefined ? `${h.at} 때 ` : ''}${HOOK_VERB[h.act]}: ${text}${h.count > 1 ? ` (${h.count}번)` : ''}`
+}
 
 /** 훅 결과(막음 · 덧붙인 지시) → 적을 일들 */
 export const hookNotes = (
@@ -832,7 +840,7 @@ export const storyText = (s: Story): string =>
     ...(s.asks ?? []).map(a => `- 작업 중 추가 요청: ${a}`),
     `- 쓴 스킬: ${logItems(s.skills)}`,
     `- 따른 지침: ${logItems(s.guides)}`,
-    ...(s.hooks.length > 0 ? [`- 훅 · 규칙: ${s.hooks.map(hookLabel).join('; ')}`] : []),
+    ...(s.hooks.length > 0 ? [`- 훅 · 규칙: ${s.hooks.map(h => hookLabel(h, true)).join('; ')}`] : []),
     `- 근거: ${logItems(s.basis)}`,
     `- 확인한 것: ${s.explored || '없음'}${s.ms !== undefined ? ` (걸린 시간 ${duration(s.ms)})` : ''}`,
     '- 한 일:',

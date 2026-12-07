@@ -38,6 +38,7 @@ import {
   hasHangul,
   hhmm,
   hookLabel,
+  loadedName,
   hostLevel,
   hostWarning,
   resourceNote,
@@ -467,7 +468,10 @@ async function addNotes($: StateDollar, items: readonly Omit<HookNote, 'count'>[
   await update($, notes, list => {
     const next = [...list]
     for (const it of items) {
-      const i = next.findIndex(x => x.task === it.task && x.group === it.group && x.act === it.act && x.text === it.text)
+      // 규칙 문서는 경로까지 같아야 같은 일(하위 폴더 두 곳의 CLAUDE.md 는 따로)
+      const i = next.findIndex(
+        x => x.task === it.task && x.group === it.group && x.act === it.act && x.text === it.text && x.path === it.path,
+      )
       const old = next[i]
       if (old !== undefined) next[i] = { ...old, count: old.count + 1 }
       else next.push({ ...it, count: 1 })
@@ -805,15 +809,23 @@ async function drawPane($: RenderDollar, e: PaneInput, withLinks: boolean) {
   // 훅 한 줄: ⚑ 를 상태 색으로(막음 빨강 · 묻기 · 고침 노랑)
   const taskNotes = allNotes.filter(h => h.task === t.id)
   // ponytail: 인자 이름을 h 로 두면 JSX 의 전역 h 를 가려 화면 전체가 건너뛰어진다
-  const HookRow = (note: HookNote, prefix = '') => (
-    <Text wrap="wrap">
-      <Text bold color={HOOK_COLOR[note.act]}>
-        ⚑
-      </Text>{' '}
-      {note.act === 'load' ? '' : prefix}
-      {hookLabel(note)}
-    </Text>
-  )
+  // 불러온 규칙 문서는 파일 이름만 링크(글은 그대로라 줄 수 셈도 같음)
+  const HookRow = (note: HookNote, prefix = '') => {
+    const label = hookLabel(note)
+    const name = loadedName(note)
+    const k = label.indexOf(note.text)
+    return (
+      <Text wrap="wrap">
+        <Text bold color={HOOK_COLOR[note.act]}>
+          ⚑
+        </Text>{' '}
+        {note.act === 'load' ? '' : prefix}
+        {name === undefined ? label : label.slice(0, k)}
+        {name === undefined ? '' : L(name, note.path)}
+        {name === undefined ? '' : label.slice(k + name.length)}
+      </Text>
+    )
+  }
   // 판단 근거는 하나에 한 줄(넘치면 자름 — 파일 이름은 가운데를 잘라 확장자가 남게). 「왜:」 는 기록 파일에만
   const BasisRow = (i: Item) => {
     const [label, value] = basisParts(i)
@@ -1527,7 +1539,15 @@ export const register: Register = (on, options) => {
     try {
       const task = await hookTask($)
       const group = task === -1 ? 0 : ([...(await read($, groups))].reverse().find(g => g.task === task)?.n ?? 0)
-      await addNotes($, [{ task, group, act: 'load', text: loadedText(e.file_path, e.memory_type, e.load_reason) }])
+      await addNotes($, [
+        {
+          task,
+          group,
+          act: 'load',
+          text: loadedText(e.file_path, e.memory_type, e.load_reason),
+          path: e.file_path,
+        },
+      ])
     } catch {
       // 관찰 전용
     }

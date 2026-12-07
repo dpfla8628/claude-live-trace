@@ -50,6 +50,8 @@ export type HookNote = {
   /** 단계 밖일 때 언제: 요청 · 세션 시작 · 끝낼 */
   at?: string
   text: string
+  /** 불러온 규칙 문서의 전체 경로(act 'load'): 이름을 누르면 열고, 같은 이름의 다른 파일과 가른다 */
+  path?: string
   count: number
 }
 

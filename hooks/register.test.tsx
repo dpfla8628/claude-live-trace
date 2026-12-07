@@ -874,7 +874,7 @@ test('훅이 한 일: 막으면 그 단계 아래 빨간 ⚑, 요청에 덧붙�
   const mid = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await mid.find({ type: 'Text', text: /^⚑ 훅이 요청/ }))?.text).toBe('⚑ 훅이 요청 때 지시를 덧붙임: 존댓말로 답할 것.')
   // 규칙 문서는 훅이 한 일이 아니라 「훅이」를 붙이지 않는다
-  expect((await mid.find({ type: 'Text', text: /^⚑ 규칙 문서/ }))?.text).toBe(`⚑ ${loaded}`)
+  expect(shown(await mid.find({ type: 'Text', text: /^⚑ 규칙 문서/ }))).toBe(`⚑ ${loaded}`)
   expect(await mid.find({ type: 'Text', text: /^─{10,}$/ })).toBe(undefined) // 추가 요청이 없으면 가로줄도 없음
   expect((await mid.find({ type: 'Text', text: /^⚑ 훅이 막음/ }))?.text).toBe(`⚑ 훅이 ${blocked}`)
   expect(await mid.find({ text: /cpu=/ })).toBe(undefined)
@@ -885,9 +885,49 @@ test('훅이 한 일: 막으면 그 단계 아래 빨간 ⚑, 요청에 덧붙�
   expect((await ui.find({ type: 'Text', text: '훅 · 규칙' }))?.text).toBe('훅 · 규칙')
   expect((await ui.find({ type: 'Text', text: /^⚑ 막음/ }))?.text).toBe(`⚑ ${blocked}`)
   await ui.unmount()
-  // 막음 → 덧붙인 지시 → 불러온 규칙 순
+  // 막음 → 덧붙인 지시 → 불러온 규칙 순. 규칙 문서는 근거 줄처럼 「이름 <경로>」
   const r = await $.command.run({ command: 'trace', args: '설명' } as never)
-  expect(r.text).toContain(`- 훅 · 규칙: ${blocked}; 요청 때 지시를 덧붙임: 존댓말로 답할 것.; ${loaded}`)
+  expect(r.text).toContain(
+    `- 훅 · 규칙: ${blocked}; 요청 때 지시를 덧붙임: 존댓말로 답할 것.; 규칙 문서를 불러옴: CLAUDE.md <C:\\Users\\u\\.claude\\CLAUDE.md> (사용자 전체 · 세션 시작)`,
+  )
+})
+
+test('불러온 규칙 문서는 이름을 누르면 열린다: 터미널만 file: 링크, 경로가 다르면 같은 이름이어도 따로, 경로 없는 옛 기록은 글', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {}, text: '' }))
+  on('classic.InstructionsLoaded', () => ({}))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const load = (file_path: string, memory_type = 'Project', load_reason = 'nested_traversal') =>
+    $.classic.InstructionsLoaded({ file_path, memory_type, load_reason } as never)
+  await load('C:\\Users\\u\\.claude\\CLAUDE.md', 'User', 'session_start')
+  await load('C:\\u\\proj\\a\\CLAUDE.md')
+  await load('C:\\u\\proj\\b\\CLAUDE.md')
+  await load('C:\\u\\proj\\a\\CLAUDE.md') // 같은 파일 두 번 → 한 줄 (2번)
+  await load('', 'Project', 'include') // 경로가 없으면(옛 기록 · 빈 경로) 글로만
+  await $.turn.start({ text: '규칙 봐줘', turnId: 't1' })
+  // 작업 설명 카드는 본 흐름이 도구를 쓴 작업만(근거가 안 생기는 명령)
+  await $.tool.call({ tool: 'Bash', command: 'df -h', description: '디스크 보기', tool_use_id: 'u1' } as never)
+
+  const rows = [
+    '⚑ 규칙 문서를 불러옴: CLAUDE.md (사용자 전체 · 세션 시작)',
+    '⚑ 규칙 문서를 불러옴: CLAUDE.md (프로젝트 · 하위 폴더 진입) (2번)',
+    '⚑ 규칙 문서를 불러옴: CLAUDE.md (프로젝트 · 하위 폴더 진입)',
+    '⚑ 규칙 문서를 불러옴:  (프로젝트 · 다른 규칙이 포함)',
+  ]
+  const hrefs = ['file:///C:/Users/u/.claude/CLAUDE.md', 'file:///C:/u/proj/a/CLAUDE.md', 'file:///C:/u/proj/b/CLAUDE.md']
+  // 작업 중 카드는 위쪽 훅 줄을 최근 3개까지
+  const mid = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await mid.findAll({ type: 'Text', text: /^⚑ 규칙 문서/ })).map(shown)).toEqual(rows.slice(1))
+  expect((await mid.findAll({ type: 'Link' })).map(l => l.props.href)).toEqual(hrefs.slice(1))
+  await mid.unmount()
+  // 끝난 카드(6개까지)에서도 링크. 휴대폰 · 원격 화면은 file: 을 못 여니 글로만
+  await $.turn.complete({ answer: '', durationMs: 3000, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await ui.findAll({ type: 'Text', text: /^⚑ 규칙 문서/ })).map(shown)).toEqual(rows)
+    expect((await ui.findAll({ type: 'Link' })).map(l => l.props.href)).toEqual(surface === 'terminal' ? hrefs : [])
+    await ui.unmount()
+  }
 })
 
 test('훅 글은 첫 줄만: 태그 줄 · 머리표는 건너뛴다', async () => {
