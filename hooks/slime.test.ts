@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { SLIME_SPEC, miniLabel, pickMini, pickState } from './slime'
+import { SLIME_SPEC, pickState } from './slime'
 import type { SlimeState } from './slime'
 
 const STATES = Object.keys(SLIME_SPEC) as SlimeState[]
@@ -41,21 +41,5 @@ describe('상태 아이콘', () => {
     expect(pickState({ task: { status: 'aborted' }, now })).toBe('block')
     expect(pickState({ task: { status: 'error' }, now })).toBe('fail')
     expect(pickState({ task: { status: 'refusal' }, now })).toBe('fail')
-  })
-
-  test('도우미 상태: 마지막 동작 단계, 동작이 없으면 생각 중, 끝나면 30초만 끝남', async () => {
-    const now = 100_000
-    expect(pickMini({ status: 'running', startedAt: 0, phase: 'explore', now })).toBe('search')
-    expect(pickMini({ status: 'running', startedAt: 0, now })).toBe('think')
-    expect(pickMini({ status: 'done', startedAt: 50_000, ms: 21_000, now })).toBe('done')
-    expect(pickMini({ status: 'done', startedAt: 50_000, ms: 19_000, now })).toBe(undefined)
-    expect(pickMini({ status: 'denied', startedAt: 0, now })).toBe(undefined)
-  })
-
-  test('이름표: 도우미 종류 짧게 · 상태', async () => {
-    expect(miniLabel('Explore', 'search')).toBe('탐색 · 찾는 중')
-    expect(miniLabel('Plan', 'think')).toBe('설계 · 생각 중')
-    expect(miniLabel('general-purpose', 'done')).toBe('도우미 · 끝남')
-    expect(miniLabel('code-reviewer', 'fix')).toBe('code-reviewer · 고치는 중')
   })
 })

@@ -74,8 +74,28 @@ export type Task = {
   asks?: string[]
   /** 마지막 턴의 답이 사용자에게 묻는 말로 끝남(→ 「질문했어요 — 답을 기다려요」) */
   asked?: true
+  /** 흐름에 보일 보고(아직 안 왔으면 없음) */
+  brief?: Brief
   /** 마지막 턴이 끝난 때(5분 지나면 상태 칩이 쉬는 중) */
   endedAt?: number
+}
+
+/** 작은 모델이 팀장에게 하듯 줄인 보고: 흐름에 보이는 글은 모두 여기서 나온다 */
+export type Brief = {
+  /** 이 요청이 속한 큰 일의 이름(같은 목표면 앞 요청과 같은 글자) */
+  job?: string
+  /** 맡은 일(사용자가 시킨 것) */
+  title: string
+  /** 방금 한 일을 고치거나 잇는 요청: 흐름에서 앞 줄에 합친다 */
+  more?: true
+  /** 왜 하는 일인지 */
+  goal?: string
+  done: string[]
+  now?: string
+  next: string[]
+  result?: string
+  /** 사용자가 골라 주거나 해 줘야 이어지는 것 */
+  need?: string
 }
 
 export type Sub = {
@@ -112,6 +132,8 @@ export type Story = {
   where?: string
   request: string
   title?: string
+  /** 보고의 결과 한 줄 */
+  result?: string
   /** 작업 중에 더 받은 요청 */
   asks?: string[]
   status: TurnStatus
@@ -135,14 +157,12 @@ declare module 'claude-code' {
     'live-trace': {
       calls: Shaped<Call[]>
       tasks: Shaped<Task[]>
-      /** 사람이 고른 작업 번호, 0 = 가장 최근 작업을 따라감 */
-      focus: Shaped<number>
       subs: Shaped<Sub[]>
       groups: Shaped<Group[]>
       evidence: Shaped<Evidence[]>
       bg: Shaped<Bg[]>
       stories: Shaped<Story[]>
-      /** 사람이 펼친 단계 번호 */
+      /** 사람이 펼친 것: 시킨 일 = 작업 번호, 큰 일 = 그 첫 작업 번호의 음수, 0 = 이전 일 모두 */
       opened: Shaped<number[]>
       /** 훅이 끼어든 일 */
       notes: Shaped<HookNote[]>

@@ -491,38 +491,10 @@ export const fixedTitle = (text: string): string | undefined => {
   const t = clip((head ?? '').replace(work, '').replace(/^#+\s*/, ''), 40)
   return hasHangul(t) ? t : undefined
 }
-/** 요약에 넘길 글: 지시서는 TASK 절만, 붙여넣기 표시는 떼고 1,500자까지 */
-export const titleInput = (text: string): string => {
+/** 지시서는 TASK 절만(앞의 긴 머리말은 뺀다) */
+export const taskText = (text: string): string => {
   const i = text.indexOf(TASK_MARK)
-  return (i >= 0 ? text.slice(i + TASK_MARK.length) : text)
-    .replace(/<\/?pasted_content[^>]*>/g, '')
-    .trim()
-    .slice(0, 1500)
-}
-/** 바로 앞 제목 하나만 문맥으로, 요청은 <요청> 으로 감싼다(안의 표시는 지워 빠져나가지 못하게) */
-export const titlePrompt = (prev: string | undefined, req: string): string =>
-  `${prev ? `앞 작업 제목: ${prev}\n\n` : ''}<요청>\n${req.replace(/<\/?요청>/g, '')}\n</요청>`
-// 요약 대신 설명 · 사과를 낸 답(문장 꼴만 — 「고객 상태 요약 느림 확인」 같은 화면 이름은 통과)
-const META = /^요약|요약(?:하면|할 수|입니다)|죄송|제목은|요청이므로|명사구|할 수 없/
-// 문장으로 끝난 답(질문에 답함 · 생각을 냄 · 「고쳤다」). 「확인 필요」 같은 명사구는 통과
-const SENTENCE_END = /(?:[아어해세에예죠]요|다|까|[?？])$/
-/** haiku 답 → 제목. 못 쓰는 답이면 undefined(부르는 쪽이 요청 첫 문장으로) */
-export const cleanTitle = (s: string, prev?: string): string | undefined => {
-  const raw = (s.split('\n').map(l => l.trim()).find(Boolean) ?? '')
-    .replace(/^[#>*\-\s]+/, '')
-    .replace(/\*\*/g, '')
-    .replace(/^제목\s*[:：]\s*/, '')
-    .replace(/[.。]$/, '')
-    .replace(/^[「『"'“‘`]+|[」』"'”’`]+$/g, '')
-    .replace(/\s*\([^()]*\)$/, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-  // 앞 제목을 그대로 베끼면 「이어서」 하나만 붙인다(앞 제목에 이미 있어도 겹치지 않게)
-  const p = prev?.replace(/( 이어서)+$/, '')
-  const t = p && raw.replace(/( 이어서)+$/, '') === p ? `${p} 이어서` : raw
-  // 화면 36칸(한글 18자)까지 — 30칸이면 실측 제목 13개 중 7개가 버려졌다
-  if (!hasHangul(t) || cells(t) > 36 || META.test(t) || SENTENCE_END.test(t)) return undefined
-  return t
+  return i >= 0 ? text.slice(i + TASK_MARK.length) : text
 }
 
 // ── 판단 근거 한 줄 · 링크 ──
@@ -838,6 +810,7 @@ export const storyText = (s: Story): string =>
     `### ${hhmm(s.at)} ${s.where ? `[${s.where}] ` : ''}${s.title ?? (clip(s.request, 60) || '(이어서 한 작업)')}`,
     `- 상황: ${s.request || '(이어서 한 작업)'}`,
     ...(s.asks ?? []).map(a => `- 작업 중 추가 요청: ${a}`),
+    ...(s.result !== undefined ? [`- 결과: ${s.result}`] : []),
     `- 쓴 스킬: ${logItems(s.skills)}`,
     `- 따른 지침: ${logItems(s.guides)}`,
     ...(s.hooks.length > 0 ? [`- 훅 · 규칙: ${s.hooks.map(h => hookLabel(h, true)).join('; ')}`] : []),
